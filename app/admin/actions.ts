@@ -25,7 +25,6 @@ async function getStoreId(supabase: ServerSupabase, slug = "sertao") {
   const { data } = await supabase.from("stores").select("id").eq("slug", slug).eq("is_active", true).maybeSingle();
   return data?.id ?? null;
 }
-
 async function authorizeStore(slug = "sertao") {
   // Legacy callers were protected by await requireAdmin(); store memberships
   // now provide the narrower authorization for unit-scoped routes.
@@ -225,6 +224,84 @@ export async function listStoresAction() {
   return error ? { ok: false as const, error: "Não foi possível listar as lojas." } : { ok: true as const, stores: data ?? [] };
 }
 
+export async function listCommercialConfigurationsAction(storeSlug: string) {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId) return { ok: false as const, error: "Loja não encontrada." };
+  const { data, error } = await supabase.from("commercial_configurations").select("id,slug,name,description,product_group,enabled,price_per_kg,custom_min_cents,custom_max_cents,extra_price_cents,show_weight_estimate,tier_mode,guidance_text,sort_order,selection_rules").eq("store_id", storeId).order("sort_order").order("name");
+  return error ? { ok: false as const, error: "Não foi possível listar as configurações." } : { ok: true as const, configurations: data ?? [] };
+}
+
+export async function upsertCommercialConfigurationAction(storeSlug: string, input: unknown): Promise<AdminActionResult & { configurationId?: string }> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId || !input || typeof input !== "object") return { ok: false, error: "Configuração inválida." };
+  const value = input as Record<string, unknown>; const slug = typeof value.slug === "string" ? value.slug.trim().toLowerCase() : ""; const name = typeof value.name === "string" ? value.name.trim() : "";
+  const id = typeof value.id === "string" && /^[0-9a-f-]{36}$/i.test(value.id) ? value.id : null;
+  const pricePerKg = Number(value.pricePerKg); const minCents = Number(value.customMinCents); const maxCents = value.customMaxCents == null || value.customMaxCents === "" ? null : Number(value.customMaxCents); const extraPriceCents = Number(value.extraPriceCents);
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || name.length < 1 || name.length > 80 || !Number.isFinite(pricePerKg) || pricePerKg <= 0 || !Number.isInteger(minCents) || minCents <= 0 || (maxCents !== null && (!Number.isInteger(maxCents) || maxCents < minCents)) || !Number.isInteger(extraPriceCents) || extraPriceCents < 0) return { ok: false, error: "Configuração inválida." };
+  const rawRules = value.selectionRules && typeof value.selectionRules === "object" ? value.selectionRules as Record<string, unknown> : {};
+  const maxFlavors = rawRules.max_flavors == null ? 3 : Number(rawRules.max_flavors);
+  if (!Number.isInteger(maxFlavors) || maxFlavors < 1 || maxFlavors > 20) return { ok: false, error: "Regra de seleção inválida." };
+  const payload = { store_id: storeId, slug, name, description: typeof value.description === "string" ? value.description.trim().slice(0, 500) || null : null, product_group: typeof value.productGroup === "string" ? value.productGroup.trim().slice(0, 80) || "catalog" : "catalog", enabled: value.enabled === true, price_per_kg: pricePerKg, custom_min_cents: minCents, custom_max_cents: maxCents, extra_price_cents: extraPriceCents, show_weight_estimate: value.showWeightEstimate === true, tier_mode: value.tierMode === "automatic" ? "automatic" : "manual", guidance_text: typeof value.guidanceText === "string" ? value.guidanceText.trim().slice(0, 1000) || null : null, sort_order: Number.isInteger(value.sortOrder) ? Number(value.sortOrder) : 0, selection_rules: { ...rawRules, max_flavors: maxFlavors } };
+  const query = id ? supabase.from("commercial_configurations").update(payload).eq("id", id).eq("store_id", storeId).select("id").single() : supabase.from("commercial_configurations").insert(payload).select("id").single();
+  const { data, error } = await query;
+  return error || !data ? { ok: false, error: "Não foi possível salvar a configuração." } : { ok: true, configurationId: data.id };
+}
+
+export async function replaceGenericCommercialTiersAction(storeSlug: string, configurationId: string, tiers: unknown): Promise<AdminActionResult> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId || !/^[0-9a-f-]{36}$/i.test(configurationId) || !Array.isArray(tiers) || tiers.length === 0) return { ok: false, error: "Faixas inválidas." };
+  const { data: configuration } = await supabase.from("commercial_configurations").select("id").eq("id", configurationId).eq("store_id", storeId).maybeSingle();
+  if (!configuration) return { ok: false, error: "Configuração não encontrada." };
+  const normalized = tiers.map((tier) => ({ threshold_cents: Number((tier as Record<string, unknown>).threshold_cents), included_extras: Number((tier as Record<string, unknown>).included_extras), linked_product_id: typeof (tier as Record<string, unknown>).linked_product_id === "string" ? (tier as Record<string, unknown>).linked_product_id : null }));
+  if (normalized.some((tier) => !Number.isInteger(tier.threshold_cents) || tier.threshold_cents <= 0 || !Number.isInteger(tier.included_extras) || tier.included_extras < 0) || new Set(normalized.map((tier) => tier.threshold_cents)).size !== normalized.length) return { ok: false, error: "Faixas inválidas ou duplicadas." };
+  const linkedIds = normalized.map((tier) => tier.linked_product_id).filter((id): id is string => Boolean(id));
+  if (linkedIds.length) {
+    const { data: products, error } = await supabase.from("products").select("id,type,store_id").in("id", linkedIds).eq("store_id", storeId);
+    if (error || (products ?? []).length !== new Set(linkedIds).size || (products ?? []).some((product) => product.type !== "size")) return { ok: false, error: "Produto vinculado inválido para esta unidade." };
+  }
+  const { error: deleteError } = await supabase.from("commercial_configuration_tiers").delete().eq("configuration_id", configurationId);
+  if (deleteError) return { ok: false, error: "Não foi possível atualizar as faixas." };
+  const { error } = await supabase.from("commercial_configuration_tiers").insert(normalized.map((tier) => ({ ...tier, configuration_id: configurationId })));
+  return error ? { ok: false, error: "Não foi possível salvar as faixas." } : { ok: true };
+}
+
+export async function replaceCommercialSelectionGroupsAction(storeSlug: string, configurationId: string, groups: unknown): Promise<AdminActionResult> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId || !/^[0-9a-f-]{36}$/i.test(configurationId) || !Array.isArray(groups)) return { ok: false, error: "Grupos inválidos." };
+  const { data: configuration } = await supabase.from("commercial_configurations").select("id").eq("id", configurationId).eq("store_id", storeId).maybeSingle();
+  if (!configuration) return { ok: false, error: "Configuração não encontrada." };
+  const normalized = groups.map((group) => {
+    const value = group as Record<string, unknown>;
+    return { name: typeof value.name === "string" ? value.name.trim().slice(0, 80) : "", description: typeof value.description === "string" ? value.description.trim().slice(0, 300) || null : null, required: value.required === true, min_choices: Number(value.min_choices ?? 0), max_choices: Number(value.max_choices ?? 1), allow_repeat: value.allow_repeat === true, extra_price_cents: Number(value.extra_price_cents ?? 0), enabled: value.enabled !== false, sort_order: Number(value.sort_order ?? 0), option_ids: Array.isArray(value.option_ids) ? value.option_ids.filter((id): id is string => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)) : [] };
+  });
+  if (normalized.some((group) => !group.name || !Number.isInteger(group.min_choices) || !Number.isInteger(group.max_choices) || group.min_choices < 0 || group.max_choices < group.min_choices || !Number.isInteger(group.extra_price_cents) || group.extra_price_cents < 0 || group.option_ids.length > 100)) return { ok: false, error: "Grupo ou opções inválidos." };
+  const optionIds = [...new Set(normalized.flatMap((group) => group.option_ids))];
+  if (optionIds.length) {
+    const { data: options, error } = await supabase.from("products").select("id").eq("store_id", storeId).in("id", optionIds);
+    if (error || (options ?? []).length !== optionIds.length) return { ok: false, error: "Há opções de outra unidade ou inexistentes." };
+  }
+  const { error: clearError } = await supabase.from("commercial_selection_groups").delete().eq("configuration_id", configurationId);
+  if (clearError) return { ok: false, error: "Não foi possível atualizar os grupos." };
+  for (const group of normalized) {
+    const { data: created, error } = await supabase.from("commercial_selection_groups").insert({ configuration_id: configurationId, name: group.name, description: group.description, required: group.required, min_choices: group.min_choices, max_choices: group.max_choices, allow_repeat: group.allow_repeat, extra_price_cents: group.extra_price_cents, enabled: group.enabled, sort_order: group.sort_order }).select("id").single();
+    if (error || !created) return { ok: false, error: "Não foi possível salvar os grupos." };
+    if (group.option_ids.length) {
+      const { error: optionError } = await supabase.from("commercial_selection_options").insert(group.option_ids.map((product_id, index) => ({ group_id: created.id, product_id, sort_order: index })));
+      if (optionError) return { ok: false, error: "Não foi possível salvar as opções." };
+    }
+  }
+  return { ok: true };
+}
+
+export async function createStoreAction(input: unknown): Promise<AdminActionResult> {
+  const { supabase } = await requireAdmin();
+  if (!input || typeof input !== "object") return { ok: false, error: "Dados inválidos." };
+  const value = input as Record<string, unknown>; const slug = typeof value.slug === "string" ? value.slug.trim().toLowerCase() : ""; const name = typeof value.name === "string" ? value.name.trim() : "";
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || name.length < 2 || name.length > 120) return { ok: false, error: "Nome ou slug inválido." };
+  const { error } = await supabase.from("stores").insert({ slug, name, timezone: "America/Fortaleza", is_active: true, public_ordering_enabled: false });
+  return error ? { ok: false, error: "Não foi possível criar a unidade." } : { ok: true };
+}
+
 export async function upsertStoreMembershipAction(input: unknown): Promise<AdminActionResult> {
   const { supabase } = await requireAdmin();
   if (!input || typeof input !== "object") return { ok: false, error: "Dados inválidos." };
@@ -254,16 +331,23 @@ export async function cloneStoreCatalogAction(sourceSlug: unknown, targetSlug: u
     supabase.from("stores").select("id").eq("slug", targetSlug).maybeSingle(),
   ]);
   if (!source || !target) return { ok: false, error: "Loja não encontrada." };
-  const { data: products, error: readError } = await supabase.from("products").select("type,name,category,is_available,image_url,sort_order,price,size_ml,extras_limit,description").eq("store_id", source.id).order("sort_order");
+  const { data: products, error: readError } = await supabase.from("products").select("id,type,name,category,is_available,image_url,sort_order,price,size_ml,extras_limit,description").eq("store_id", source.id).order("sort_order");
   if (readError) return { ok: false, error: "Não foi possível ler o catálogo de origem." };
-  const { data: existing } = await supabase.from("products").select("type,name,sort_order").eq("store_id", target.id);
-  const keys = new Set((existing ?? []).map((item) => `${item.type}|${item.name}|${item.sort_order}`));
-  const toInsert = (products ?? []).filter((product) => !keys.has(`${product.type}|${product.name}|${product.sort_order}`)).map((product) => ({ ...product, store_id: target.id }));
-  if (toInsert.length === 0) return { ok: true };
+  const { data: existing } = await supabase.from("products").select("id,type,name,sort_order").eq("store_id", target.id);
+  const existingByKey = new Map((existing ?? []).map((item) => [`${item.type}|${item.name}|${item.sort_order}`, item.id]));
+  const keys = new Set(existingByKey.keys());
+  const toInsert = (products ?? []).filter((product) => !keys.has(`${product.type}|${product.name}|${product.sort_order}`)).map((product) => { const { id, ...rest } = product; void id; return { ...rest, store_id: target.id }; });
   let imageFailures = 0;
+  const productMap = new Map<string, string>();
+  for (const product of products ?? []) {
+    const targetId = existingByKey.get(`${product.type}|${product.name}|${product.sort_order}`);
+    if (targetId) productMap.set(product.id, targetId);
+  }
   for (const product of toInsert) {
     const { data: created, error } = await supabase.from("products").insert(product).select("id").single();
     if (error || !created) return { ok: false, error: "Não foi possível clonar o catálogo." };
+    const sourceProduct = (products ?? []).find((candidate) => candidate.type === product.type && candidate.name === product.name && candidate.sort_order === product.sort_order);
+    if (sourceProduct) productMap.set(sourceProduct.id, created.id);
     if (product.image_url) {
       const marker = "/product-images/";
       const sourcePath = product.image_url.includes(marker) ? product.image_url.split(marker)[1] : null;
@@ -281,7 +365,60 @@ export async function cloneStoreCatalogAction(sourceSlug: unknown, targetSlug: u
       }
     }
   }
+  const { data: sourceConfigs } = await supabase.from("commercial_configurations").select("slug,name,description,product_group,enabled,price_per_kg,custom_min_cents,custom_max_cents,extra_price_cents,show_weight_estimate,tier_mode,guidance_text,sort_order,selection_rules,id").eq("store_id", source.id);
+  for (const sourceConfig of sourceConfigs ?? []) {
+    const { data: targetConfig, error: targetConfigError } = await supabase.from("commercial_configurations").upsert({ store_id: target.id, slug: sourceConfig.slug, name: sourceConfig.name, description: sourceConfig.description, product_group: sourceConfig.product_group, enabled: false, price_per_kg: sourceConfig.price_per_kg, custom_min_cents: sourceConfig.custom_min_cents, custom_max_cents: sourceConfig.custom_max_cents, extra_price_cents: sourceConfig.extra_price_cents, show_weight_estimate: sourceConfig.show_weight_estimate, tier_mode: sourceConfig.tier_mode, guidance_text: sourceConfig.guidance_text, sort_order: sourceConfig.sort_order, selection_rules: sourceConfig.selection_rules }, { onConflict: "store_id,slug" }).select("id").single();
+    if (targetConfigError || !targetConfig) return { ok: false, error: "Não foi possível clonar as configurações comerciais." };
+    const { data: sourceTiers } = await supabase.from("commercial_configuration_tiers").select("threshold_cents,included_extras,linked_product_id").eq("configuration_id", sourceConfig.id);
+    if (sourceTiers?.length) {
+      const { error: tierError } = await supabase.from("commercial_configuration_tiers").upsert(sourceTiers.map((tier) => ({ configuration_id: targetConfig.id, threshold_cents: tier.threshold_cents, included_extras: tier.included_extras, linked_product_id: tier.linked_product_id ? productMap.get(tier.linked_product_id) ?? null : null })), { onConflict: "configuration_id,threshold_cents" });
+      if (tierError) return { ok: false, error: "Não foi possível clonar as faixas comerciais." };
+    }
+    const { data: sourceGroups } = await supabase.from("commercial_selection_groups").select("id,name,description,required,min_choices,max_choices,allow_repeat,extra_price_cents,enabled,sort_order").eq("configuration_id", sourceConfig.id);
+    for (const sourceGroup of sourceGroups ?? []) {
+      const { data: targetGroup } = await supabase.from("commercial_selection_groups").upsert({ configuration_id: targetConfig.id, name: sourceGroup.name, description: sourceGroup.description, required: sourceGroup.required, min_choices: sourceGroup.min_choices, max_choices: sourceGroup.max_choices, allow_repeat: sourceGroup.allow_repeat, extra_price_cents: sourceGroup.extra_price_cents, enabled: sourceGroup.enabled, sort_order: sourceGroup.sort_order }, { onConflict: "configuration_id,name" }).select("id").single();
+      if (!targetGroup) return { ok: false, error: "Não foi possível clonar os grupos comerciais." };
+      const { data: sourceOptions } = await supabase.from("commercial_selection_options").select("product_id,sort_order").eq("group_id", sourceGroup.id);
+      const clonedOptions = (sourceOptions ?? []).filter((option) => productMap.has(option.product_id)).map((option) => ({ group_id: targetGroup.id, product_id: productMap.get(option.product_id) as string, sort_order: option.sort_order }));
+      if (clonedOptions.length) {
+        const { error: optionError } = await supabase.from("commercial_selection_options").upsert(clonedOptions, { onConflict: "group_id,product_id" });
+        if (optionError) return { ok: false, error: "Não foi possível clonar as opções comerciais." };
+      }
+    }
+  }
   revalidatePath(`/admin/${targetSlug}/products`);
   if (imageFailures) return { ok: false, error: `Catálogo clonado, mas ${imageFailures} imagem(ns) não puderam ser copiadas.` };
   return { ok: true };
+}
+
+export async function updateCommercialSettingsAction(storeSlug: string, input: unknown): Promise<AdminActionResult> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!input || typeof input !== "object" || !storeId) return { ok: false, error: "Configuração inválida." };
+  const value = input as Record<string, unknown>;
+  const pricePerKg = Number(value.pricePerKg);
+  const minCents = Number(value.customMinCents);
+  const maxCents = value.customMaxCents == null || value.customMaxCents === "" ? null : Number(value.customMaxCents);
+  const extraPriceCents = Number(value.extraPriceCents);
+  if (!Number.isFinite(pricePerKg) || pricePerKg <= 0 || !Number.isInteger(minCents) || minCents <= 0 || (maxCents !== null && (!Number.isInteger(maxCents) || maxCents < minCents)) || !Number.isInteger(extraPriceCents) || extraPriceCents < 0) return { ok: false, error: "Valores comerciais inválidos." };
+  const { error } = await supabase.from("store_commercial_settings").upsert({ store_id: storeId, price_per_kg: pricePerKg, custom_enabled: value.customEnabled === true, custom_min_cents: minCents, custom_max_cents: maxCents, extra_price_cents: extraPriceCents, show_weight_estimate: value.showWeightEstimate === true, tier_mode: value.tierMode === "automatic" ? "automatic" : "manual", guidance_text: typeof value.guidanceText === "string" ? value.guidanceText.trim().slice(0, 1000) || null : null });
+  if (error) return { ok: false, error: "Não foi possível salvar as configurações comerciais." };
+  revalidatePath(`/admin/${storeSlug}/commercial`);
+  return { ok: true };
+}
+
+export async function replaceCommercialTiersAction(storeSlug: string, tiers: unknown): Promise<AdminActionResult> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId || !Array.isArray(tiers) || tiers.length === 0) return { ok: false, error: "Configure ao menos uma faixa." };
+  const normalized = tiers.map((tier) => ({ threshold_cents: Number((tier as Record<string, unknown>).threshold_cents), included_extras: Number((tier as Record<string, unknown>).included_extras), linked_product_id: typeof (tier as Record<string, unknown>).linked_product_id === "string" ? (tier as Record<string, unknown>).linked_product_id : null }));
+  if (normalized.some((tier) => !Number.isInteger(tier.threshold_cents) || tier.threshold_cents <= 0 || !Number.isInteger(tier.included_extras) || tier.included_extras < 0) || new Set(normalized.map((tier) => tier.threshold_cents)).size !== normalized.length) return { ok: false, error: "Faixas inválidas ou duplicadas." };
+  normalized.sort((a, b) => a.threshold_cents - b.threshold_cents);
+  const linkedIds = normalized.map((tier) => tier.linked_product_id).filter((id): id is string => Boolean(id));
+  if (linkedIds.length) {
+    const { data: linkedProducts, error: linkedError } = await supabase.from("products").select("id,type,store_id,is_available").in("id", linkedIds).eq("store_id", storeId);
+    if (linkedError || (linkedProducts ?? []).length !== new Set(linkedIds).size || (linkedProducts ?? []).some((product) => product.type !== "size")) return { ok: false, error: "Produto vinculado inválido para esta unidade." };
+  }
+  const { error: deleteError } = await supabase.from("store_custom_tiers").delete().eq("store_id", storeId);
+  if (deleteError) return { ok: false, error: "Não foi possível atualizar as faixas." };
+  const { error } = await supabase.from("store_custom_tiers").insert(normalized.map((tier) => ({ ...tier, store_id: storeId })));
+  return error ? { ok: false, error: "Não foi possível salvar as faixas." } : { ok: true };
 }

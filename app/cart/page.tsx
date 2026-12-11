@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import AppHeader from "@/components/AppHeader";
@@ -21,6 +21,7 @@ import { isStoreOpen } from "@/lib/store";
 import { makeId } from "@/lib/id";
 import { ui } from "@/lib/ui";
 import { createOrderAction } from "./actions";
+import { saveAddressAction } from "@/app/account/actions";
 import { getStoreSlugFromPathname, storePath } from "@/lib/store-client";
 
 type DeliveryArea = {
@@ -32,6 +33,7 @@ type DeliveryArea = {
 };
 
 type Fulfillment = "delivery" | "pickup";
+type SavedAddress = { id: string; label: string; street: string; number: string; neighborhood: string; complement: string | null; reference: string | null };
 
 type CartGroup = {
   key: string;
@@ -56,6 +58,8 @@ export default function CartPage() {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+  const [saveNewAddress, setSaveNewAddress] = useState(false);
   const [payment, setPayment] = useState<"Pix" | "Cartão" | "Dinheiro">("Pix");
   const [changeFor, setChangeFor] = useState("");
 
@@ -71,10 +75,12 @@ export default function CartPage() {
       const { data: profile } = await supabase.from("profiles").select("full_name, phone").eq("id", user.id).maybeSingle();
       if (profile?.full_name) setName(profile.full_name);
       if (profile?.phone) setPhone(profile.phone);
+      const { data: addresses } = await supabase.from("saved_addresses").select("id,label,street,number,neighborhood,complement,reference").order("created_at", { ascending: false });
+      setSavedAddresses((addresses ?? []) as SavedAddress[]);
     })();
   }, [storeSlug]);
 
-  async function loadAreas() {
+  const loadAreas = useCallback(async () => {
     setAreasLoading(true);
     setAreasErr("");
 
@@ -94,11 +100,12 @@ export default function CartPage() {
         fee: Number(x.fee || 0),
       }))
     );
-  }
+  }, [storeSlug]);
 
   useEffect(() => {
-    loadAreas();
-  }, [storeSlug]);
+    const timer = window.setTimeout(() => { void loadAreas(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadAreas]);
 
   useEffect(() => {
     if (fulfillment === "pickup") {
@@ -234,6 +241,9 @@ export default function CartPage() {
           sorveteIds: item.sorveteIds || [],
           extrasIds: item.extrasIds || [],
           readyProductId: item.milkshakeFlavorId || null,
+          customValueCents: item.customValueCents ?? null,
+          customKind: item.customKind ?? null,
+          commercialConfigId: item.commercialConfigId ?? null,
         })),
       };
 
@@ -241,6 +251,10 @@ export default function CartPage() {
       if (!result.ok) {
         alert(`Erro ao salvar pedido: ${result.error}`);
         return;
+      }
+
+      if (saveNewAddress && fulfillment === "delivery") {
+        await saveAddressAction(storeSlug, { label: "Último endereço", street: addr, number: "s/n", neighborhood: bairroName, isDefault: false });
       }
 
       const authoritativeItems = result.order.items as CartItem[];
@@ -380,7 +394,9 @@ export default function CartPage() {
 
               <label style={{ display: "grid", gap: 6, marginTop: 12, color: "#f2eaff" }}>
                 Endereço (rua + número + referência)
+                {savedAddresses.length ? <select defaultValue="" onChange={(event) => { const selected = savedAddresses.find((item) => item.id === event.target.value); if (selected) setAddress(`${selected.street}, ${selected.number}, ${selected.neighborhood}${selected.complement ? `, ${selected.complement}` : ""}${selected.reference ? ` — ${selected.reference}` : ""}`); }} style={ui.input}><option value="">Usar endereço salvo…</option>{savedAddresses.map((item) => <option key={item.id} value={item.id}>{item.label} — {item.street}, {item.number}</option>)}</select> : null}
                 <input value={address} onChange={(e) => setAddress(e.target.value)} style={ui.input} />
+                <label style={{ color: "#f2eaff", fontSize: 13 }}><input type="checkbox" checked={saveNewAddress} onChange={(event) => setSaveNewAddress(event.target.checked)} /> Salvar este endereço para próximos pedidos</label>
               </label>
             </section>
           ) : null}
@@ -488,6 +504,9 @@ function buildGroupKey(item: CartItem) {
     milkshakeFlavorLabel: item.milkshakeFlavorLabel || "",
     paidExtrasCount: item.paidExtrasCount || 0,
     paidExtrasUnitPrice: item.paidExtrasUnitPrice || 0,
+    customValueCents: item.customValueCents || 0,
+    customKind: item.customKind || "",
+    commercialConfigId: item.commercialConfigId || "",
   });
 }
 
@@ -496,11 +515,23 @@ function groupLabel(item: CartItem) {
   if (item.mode === "acai") return "Açaí";
   if (item.mode === "sorvete") return "Sorvete";
   if (item.mode === "mix") return "Açaí + Sorvete";
+  if (item.mode === "custom") return item.customKind === "sorvete" ? "Sorvete personalizado" : "Açaí personalizado";
   return "Produto";
 }
 
 function renderItemDetails(it: CartItem) {
   const extrasPaid = itemExtrasPaidValue(it);
+
+  if (it.mode === "custom") {
+    return (
+      <>
+        <div><b>Valor escolhido:</b> {money((it.customValueCents ?? 0) / 100)}</div>
+        {it.estimatedWeightGrams ? <div><b>Peso aproximado:</b> {it.estimatedWeightGrams} g</div> : null}
+        <div><b>Adicionais:</b> {it.extrasLabels?.length ? it.extrasLabels.join(", ") : "-"}</div>
+        {extrasPaid ? <div><b>Extras pagos:</b> {money(extrasPaid)}</div> : null}
+      </>
+    );
+  }
 
   if (it.mode === "milkshake") {
     return (

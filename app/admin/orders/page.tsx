@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
+import Link from "next/link";
 import AppHeader from "@/components/AppHeader";
 import { supabase } from "@/lib/supabaseClient";
 import { money } from "@/lib/cart";
@@ -11,7 +12,7 @@ import { updateOrderStatusAction } from "../actions";
 
 type OrderItem = {
   id: string;
-  mode: "acai" | "sorvete" | "mix" | "milkshake";
+  mode: "acai" | "sorvete" | "mix" | "milkshake" | "custom";
   createdAt: number;
   sizeId?: string;
   sizeLabel?: string;
@@ -48,6 +49,15 @@ type OrderRow = {
   status_updated_at: string;
   tracking_code: string;
   items: OrderItem[];
+};
+
+type RawOrder = Omit<OrderRow, "delivery_fee" | "items_total" | "total_final" | "tracking_code" | "order_code" | "items"> & {
+  delivery_fee?: number | string | null;
+  items_total?: number | string | null;
+  total_final?: number | string | null;
+  tracking_code?: string | null;
+  order_code?: string | null;
+  items?: unknown;
 };
 
 const STATUS_OPTIONS = [
@@ -141,6 +151,7 @@ function statusChipStyle(status: string): React.CSSProperties {
 }
 
 function itemLabel(item: OrderItem) {
+  if (item.mode === "custom") return "Açaí personalizado";
   if (item.mode === "acai") return "Açaí";
   if (item.mode === "sorvete") return "Sorvete";
   if (item.mode === "mix") return "Açaí + Sorvete";
@@ -167,7 +178,7 @@ function itemTotalValue(it: OrderItem) {
   return itemBaseValue(it) + itemExtrasPaidValue(it);
 }
 
-function csvEscape(v: any) {
+function csvEscape(v: unknown) {
   const s = String(v ?? "");
   return `"${s.replace(/"/g, '""')}"`;
 }
@@ -190,7 +201,7 @@ export default function AdminOrdersPage() {
   const [to, setTo] = useState<string>(isoDate(today));
 
   const [savingId, setSavingId] = useState("");
-  const [soundEnabled, setSoundEnabled] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(() => typeof window !== "undefined" && localStorage.getItem("admin_orders_sound_enabled") === "true");
   const [lastSyncAt, setLastSyncAt] = useState<Date | null>(null);
 
   const firstLoadDoneRef = useRef(false);
@@ -199,19 +210,14 @@ export default function AdminOrdersPage() {
   const alarmIntervalRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const saved = localStorage.getItem("admin_orders_sound_enabled");
-    if (saved === "true") {
-      setSoundEnabled(true);
-    }
-  }, []);
-
-  useEffect(() => {
     localStorage.setItem("admin_orders_sound_enabled", String(soundEnabled));
   }, [soundEnabled]);
 
   async function ensureAudioReady() {
     if (!audioCtxRef.current) {
-      audioCtxRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const AudioContextCtor = window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioContextCtor) return;
+      audioCtxRef.current = new AudioContextCtor();
     }
 
     if (audioCtxRef.current.state === "suspended") {
@@ -328,14 +334,14 @@ export default function AdminOrdersPage() {
       return;
     }
 
-    const list = ((data || []) as any[]).map((o) => ({
+    const list = ((data || []) as RawOrder[]).map((o) => ({
       ...o,
       delivery_fee: Number(o.delivery_fee || 0),
       items_total: Number(o.items_total || 0),
       total_final: Number(o.total_final || 0),
       tracking_code: o.tracking_code || "",
       order_code: o.order_code || null,
-      items: Array.isArray(o.items) ? o.items : [],
+      items: Array.isArray(o.items) ? o.items as OrderItem[] : [],
     }));
 
     const nextIds = new Set(list.map((o) => o.id));
@@ -368,11 +374,12 @@ export default function AdminOrdersPage() {
   }
 
   useEffect(() => {
-    load(true);
+    const timer = window.setTimeout(() => { void load(true); }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
-    const interval = setInterval(() => {
+      const interval = setInterval(() => {
       load(false);
     }, 10000);
 
@@ -385,7 +392,7 @@ export default function AdminOrdersPage() {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "orders" },
-        async (payload) => {
+        async (payload: { eventType: string }) => {
           if (payload.eventType === "INSERT") {
             await playLoudTring();
           }
@@ -621,9 +628,9 @@ export default function AdminOrdersPage() {
         <section style={ui.page}>
           <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
             <h1 style={ui.title}>Admin: Pedidos</h1>
-            <a href="/admin" style={{ color: "#e9dcff", textDecoration: "underline", fontSize: 14 }}>
+            <Link href="/admin" style={{ color: "#e9dcff", textDecoration: "underline", fontSize: 14 }}>
               Voltar
-            </a>
+            </Link>
           </header>
 
           {err ? <p style={{ color: "#ff9d9d", marginTop: 10 }}>Erro: {err}</p> : null}
@@ -701,11 +708,11 @@ export default function AdminOrdersPage() {
                       border:
                         o.status === "novo"
                           ? "1px solid rgba(250,204,21,0.55)"
-                          : (ui.card as any).border,
+                          : ui.card.border,
                       boxShadow:
                         o.status === "novo"
                           ? "0 0 0 1px rgba(250,204,21,0.18), 0 12px 28px rgba(250,204,21,0.12)"
-                          : (ui.card as any).boxShadow,
+                          : ui.card.boxShadow,
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>

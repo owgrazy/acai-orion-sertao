@@ -1,6 +1,6 @@
 export type CartItem = {
   id: string;
-  mode: "acai" | "sorvete" | "mix" | "milkshake";
+  mode: "acai" | "sorvete" | "mix" | "milkshake" | "custom";
   createdAt: number;
 
   sizeId?: string;
@@ -24,6 +24,11 @@ export type CartItem = {
   milkshakeFlavorLabel?: string;
 
   readyProductType?: "milkshake" | "bebida" | "combo" | "outro";
+  customValueCents?: number;
+  customKind?: string;
+  commercialConfigId?: string;
+  includedExtrasCount?: number;
+  estimatedWeightGrams?: number;
 };
 
 const LEGACY_KEY = "orion_cart_v1";
@@ -100,6 +105,7 @@ export function normalizePhoneBR(raw: string) {
 }
 
 function labelMode(item: CartItem) {
+  if (item.mode === "custom") return "Açaí personalizado";
   if (item.mode === "acai") return "Açaí";
   if (item.mode === "sorvete") return "Sorvete";
   if (item.mode === "mix") return "Açaí + Sorvete";
@@ -163,6 +169,14 @@ export function buildWhatsAppText(args: {
 
   items.forEach((it, idx) => {
     lines.push(`*${idx + 1}) ${labelMode(it)}*`);
+
+    if (it.mode === "custom") {
+      lines.push(`Valor escolhido: ${money((it.customValueCents ?? 0) / 100)}`);
+      lines.push(`Adicionais: ${it.extrasLabels?.length ? it.extrasLabels.join(", ") : "-"}`);
+      if (it.estimatedWeightGrams) lines.push(`Peso aproximado: ${it.estimatedWeightGrams} g`);
+      lines.push("");
+      return;
+    }
 
     if (it.mode === "milkshake") {
       if (it.readyProductType === "milkshake") {

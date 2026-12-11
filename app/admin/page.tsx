@@ -13,6 +13,7 @@ export default async function AdminHome() {
     <p style={ui.subtitle}>Escolha a unidade que deseja administrar.</p>
     <p><Link href="/admin/memberships" style={{ color: "#e9dcff" }}>Gerenciar acessos por unidade</Link></p>
     <p><Link href="/admin/clone" style={{ color: "#e9dcff" }}>Clonar catálogo entre unidades</Link></p>
+    <p><Link href="/admin/stores/new" style={{ color: "#e9dcff" }}>Criar nova unidade</Link></p>
     <div style={{ display: "grid", gap: 14, marginTop: 18 }}>
       {(stores ?? []).map((store) => <Link key={store.slug} href={`/admin/${store.slug}`} style={{ ...ui.card, textDecoration: "none" }}>
         <div style={{ color: "#fff", fontWeight: 900, fontSize: 18 }}>{store.name}</div>

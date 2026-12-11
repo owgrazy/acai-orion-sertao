@@ -109,6 +109,7 @@ export default function AccountPage() {
               Voltar ao menu
             </a>
           </header>
+          <p><a href={storePath(storeSlug, "/account/addresses")} style={{ color: "#e9dcff" }}>Gerenciar meus endereços</a></p>
 
           {loading ? <p style={{ marginTop: 14, opacity: 0.75 }}>Carregando…</p> : null}
           {err ? <p style={{ marginTop: 14, color: "#ff8f8f" }}>{err}</p> : null}

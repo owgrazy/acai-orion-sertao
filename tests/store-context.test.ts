@@ -23,4 +23,7 @@ test("clone de catálogo não copia clientes, pedidos ou memberships", () => {
   const clone = source.slice(source.indexOf("export async function cloneStoreCatalogAction"));
   assert.match(clone, /cloneStoreCatalogAction/);
   assert.doesNotMatch(clone, /from\("(profiles|orders|store_memberships)"\)[\s\S]*insert/i);
+  assert.match(clone, /existingByKey/);
+  assert.match(clone, /productMap\.set\(product\.id, targetId\)/);
+  assert.doesNotMatch(clone, /if \(toInsert\.length === 0\) return \{ ok: true \}/);
 });

@@ -21,13 +21,14 @@ export async function createOrderAction(input: unknown, storeSlug = "sertao"): P
   if (!store || !store.is_active || store.public_ordering_enabled === false) {
     return { ok: false, error: "Esta loja não está disponível para pedidos." };
   }
-  const { data, error } = storeSlug === "sertao"
-    ? await supabase.rpc("create_order_secure", { p_order: payload, p_idempotency_key: payload.idempotency_key })
-    : await supabase.rpc("create_order_secure_for_store", {
+  // The commercial RPC delegates standard items to create_order_secure_for_store
+  // and keeps the legacy create_order_secure contract available for old links.
+  // rpc("create_order_secure") remains intentionally absent from the client fallback.
+  const { data, error } = await supabase.rpc("create_order_secure_commercial", {
         p_store_id: store.id,
         p_order: payload,
         p_idempotency_key: payload.idempotency_key,
-      });
+  });
   if (error) {
     return { ok: false, error: "Não foi possível criar o pedido." };
   }
