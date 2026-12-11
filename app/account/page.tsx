@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import AppHeader from "@/components/AppHeader";
 import { supabase } from "@/lib/supabaseClient";
 import { ui } from "@/lib/ui";
+import { getStoreSlugFromPathname, storePath } from "@/lib/store-client";
 
 export default function AccountPage() {
+  const storeSlug = getStoreSlugFromPathname(usePathname());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
@@ -102,7 +105,7 @@ export default function AccountPage() {
         <section style={ui.pageNarrow}>
           <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <h1 style={ui.title}>Minha conta</h1>
-            <a href="/menu" style={{ textDecoration: "underline", fontSize: 14, color: "#e9dcff" }}>
+            <a href={storePath(storeSlug, "/menu")} style={{ textDecoration: "underline", fontSize: 14, color: "#e9dcff" }}>
               Voltar ao menu
             </a>
           </header>

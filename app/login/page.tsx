@@ -1,13 +1,16 @@
 "use client";
 
 import { useState } from "react";
+import { usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import AppHeader from "@/components/AppHeader";
 import { ui } from "@/lib/ui";
+import { getStoreSlugFromPathname, storePath } from "@/lib/store-client";
 
 type Mode = "login" | "signup" | "forgot";
 
 export default function LoginPage() {
+  const storeSlug = getStoreSlugFromPathname(usePathname());
   const [mode, setMode] = useState<Mode>("login");
 
   const [loading, setLoading] = useState(false);
@@ -39,7 +42,7 @@ export default function LoginPage() {
       return;
     }
 
-    window.location.replace("/menu");
+    window.location.replace(storePath(storeSlug, "/menu"));
   }
 
   async function handleSignup(e: React.FormEvent) {

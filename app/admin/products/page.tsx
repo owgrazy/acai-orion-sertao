@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import AppHeader from "@/components/AppHeader";
 import ToggleSwitch from "@/components/ui/ToggleSwitch";
 import { supabase } from "@/lib/supabaseClient";
 import { ui } from "@/lib/ui";
+import { getStoreSlugFromPathname } from "@/lib/store-client";
 import {
   createProductAction,
   deleteProductAction,
@@ -63,6 +65,7 @@ function toNum(v: string) {
 }
 
 export default function AdminProductsPage() {
+  const storeSlug = getStoreSlugFromPathname(usePathname());
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [products, setProducts] = useState<Product[]>([]);
@@ -91,9 +94,11 @@ export default function AdminProductsPage() {
     setLoading(true);
     setErr("");
 
+    const { data: store } = await supabase.from("stores").select("id").eq("slug", storeSlug).single();
     const { data, error } = await supabase
       .from("products")
       .select("*")
+      .eq("store_id", store?.id ?? "")
       .order("type", { ascending: true })
       .order("sort_order", { ascending: true })
       .order("name", { ascending: true });
@@ -142,7 +147,7 @@ export default function AdminProductsPage() {
       image_url: null,
     };
 
-    const result = await createProductAction(payload);
+    const result = await createProductAction(payload, storeSlug);
     if (!result.ok) {
       setErr(result.error);
       return;
@@ -169,7 +174,7 @@ export default function AdminProductsPage() {
   }
 
   async function updateProduct(id: string, patch: ProductUpdate) {
-    const result = await updateProductAction(id, patch);
+    const result = await updateProductAction(id, patch, storeSlug);
     if (!result.ok) {
       setErr(result.error);
       return;
@@ -179,7 +184,7 @@ export default function AdminProductsPage() {
 
   async function deleteProduct(id: string) {
     if (!confirm("Apagar esse item?")) return;
-    const result = await deleteProductAction(id);
+    const result = await deleteProductAction(id, storeSlug);
     if (!result.ok) {
       setErr(result.error);
       return;
@@ -192,6 +197,7 @@ export default function AdminProductsPage() {
 
     const formData = new FormData();
     formData.set("productId", prod.id);
+      formData.set("storeSlug", storeSlug);
     formData.set("file", file);
 
     try {

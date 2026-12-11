@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import AppHeader from "@/components/AppHeader";
 import { supabase } from "@/lib/supabaseClient";
 import { money } from "@/lib/cart";
 import { ui } from "@/lib/ui";
+import { getStoreSlugFromPathname } from "@/lib/store-client";
 import { updateOrderStatusAction } from "../actions";
 
 type OrderItem = {
@@ -171,6 +173,7 @@ function csvEscape(v: any) {
 }
 
 export default function AdminOrdersPage() {
+  const storeSlug = getStoreSlugFromPathname(usePathname());
   const today = useMemo(() => new Date(), []);
   const sevenDaysAgo = useMemo(() => {
     const d = new Date();
@@ -309,9 +312,11 @@ export default function AdminOrdersPage() {
     const fromDt = startOfDayLocal(from);
     const toDt = endOfDayLocal(to);
 
+    const { data: store } = await supabase.from("stores").select("id").eq("slug", storeSlug).single();
     const { data, error } = await supabase
       .from("orders")
       .select("*")
+      .eq("store_id", store?.id ?? "")
       .gte("created_at", fromDt.toISOString())
       .lte("created_at", toDt.toISOString())
       .order("created_at", { ascending: false });
@@ -424,7 +429,7 @@ export default function AdminOrdersPage() {
   async function updateStatus(orderId: string, newStatus: string) {
     setSavingId(orderId);
 
-    const result = await updateOrderStatusAction(orderId, newStatus);
+    const result = await updateOrderStatusAction(orderId, newStatus, storeSlug);
 
     setSavingId("");
 

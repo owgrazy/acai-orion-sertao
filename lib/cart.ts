@@ -26,36 +26,51 @@ export type CartItem = {
   readyProductType?: "milkshake" | "bebida" | "combo" | "outro";
 };
 
-const KEY = "orion_cart_v1";
+const LEGACY_KEY = "orion_cart_v1";
+const keyForStore = (storeSlug = "sertao") => `orion_cart_${storeSlug}_v1`;
 
-export function getCart(): CartItem[] {
-  if (typeof window === "undefined") return [];
+function readKey(key: string): CartItem[] {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as CartItem[]) : [];
   } catch {
     return [];
   }
 }
 
-export function setCart(items: CartItem[]) {
+export function getCart(storeSlug = "sertao"): CartItem[] {
+  if (typeof window === "undefined") return [];
+  const key = keyForStore(storeSlug);
+  const current = readKey(key);
+  if (storeSlug === "sertao" && current.length === 0) {
+    const legacy = readKey(LEGACY_KEY);
+    if (legacy.length) {
+      localStorage.setItem(key, JSON.stringify(legacy));
+      localStorage.removeItem(LEGACY_KEY);
+      return legacy;
+    }
+  }
+  return current;
+}
+
+export function setCart(items: CartItem[], storeSlug = "sertao") {
   if (typeof window === "undefined") return;
-  localStorage.setItem(KEY, JSON.stringify(items));
+  localStorage.setItem(keyForStore(storeSlug), JSON.stringify(items));
 }
 
-export function addToCart(item: CartItem) {
-  const cur = getCart();
+export function addToCart(item: CartItem, storeSlug = "sertao") {
+  const cur = getCart(storeSlug);
   cur.push(item);
-  setCart(cur);
+  setCart(cur, storeSlug);
 }
 
-export function removeFromCart(id: string) {
-  const cur = getCart().filter((x) => x.id !== id);
-  setCart(cur);
+export function removeFromCart(id: string, storeSlug = "sertao") {
+  const cur = getCart(storeSlug).filter((x) => x.id !== id);
+  setCart(cur, storeSlug);
 }
 
-export function clearCart() {
-  setCart([]);
+export function clearCart(storeSlug = "sertao") {
+  setCart([], storeSlug);
 }
 
 export function money(v: number) {

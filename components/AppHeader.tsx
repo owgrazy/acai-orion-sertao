@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
+import { getStoreSlugFromPathname, storePath } from "@/lib/store-client";
 
 type ProfileData = {
   full_name: string | null;
@@ -16,6 +18,8 @@ export default function AppHeader() {
   const [isLogged, setIsLogged] = useState(false);
   const [userName, setUserName] = useState("");
   const [role, setRole] = useState<string | null>(null);
+  const pathname = usePathname();
+  const storeSlug = getStoreSlugFromPathname(pathname);
 
   useEffect(() => {
     loadUser();
@@ -65,7 +69,7 @@ export default function AppHeader() {
 
   async function logout() {
     await supabase.auth.signOut();
-    window.location.href = "/menu";
+    window.location.href = storePath(storeSlug, "/menu");
   }
 
   return (
@@ -188,13 +192,13 @@ export default function AppHeader() {
 
             <nav style={{ display: "grid", gap: 8 }}>
               <MenuLink href="/">Página inicial</MenuLink>
-              <MenuLink href="/menu">Cardápio</MenuLink>
-              <MenuLink href="/cart">Carrinho</MenuLink>
+              <MenuLink href={storePath(storeSlug, "/menu")}>Cardápio</MenuLink>
+              <MenuLink href={storePath(storeSlug, "/cart")}>Carrinho</MenuLink>
 
               {isLogged ? (
                 <>
-                  <MenuLink href="/my-orders">Meus pedidos</MenuLink>
-                  <MenuLink href="/account">Minha conta</MenuLink>
+                  <MenuLink href={storePath(storeSlug, "/my-orders")}>Meus pedidos</MenuLink>
+                  <MenuLink href={storePath(storeSlug, "/account")}>Minha conta</MenuLink>
                 </>
               ) : null}
 
@@ -202,16 +206,16 @@ export default function AppHeader() {
                 <>
                   <div style={{ borderTop: "1px solid rgba(255,255,255,0.08)", margin: "8px 0" }} />
                   <MenuLink href="/admin">Painel admin</MenuLink>
-                  <MenuLink href="/admin/orders">Pedidos</MenuLink>
-                  <MenuLink href="/admin/products">Produtos</MenuLink>
-                  <MenuLink href="/admin/delivery-areas">Áreas de delivery</MenuLink>
+                  <MenuLink href={`/admin/${storeSlug}/orders`}>Pedidos</MenuLink>
+                  <MenuLink href={`/admin/${storeSlug}/products`}>Produtos</MenuLink>
+                  <MenuLink href={`/admin/${storeSlug}/delivery-areas`}>Áreas de delivery</MenuLink>
                 </>
               ) : null}
 
               <div style={{ borderTop: "1px solid rgba(255,255,255,0.08)", margin: "8px 0" }} />
 
               {!isLogged ? (
-                <MenuLink href="/login">Entrar / Cadastro</MenuLink>
+                <MenuLink href={storePath(storeSlug, "/login")}>Entrar / Cadastro</MenuLink>
               ) : (
                 <button
                   onClick={logout}

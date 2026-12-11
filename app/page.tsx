@@ -75,6 +75,13 @@ export default function HomePage() {
 
       <main style={ui.appBg}>
         <section style={{ ...ui.page, paddingTop: 36, paddingBottom: 28 }}>
+          <div style={{ ...ui.sectionSoft, marginBottom: 14 }}>
+            <div style={{ color: "#d7b7ff", fontSize: 12, fontWeight: 800, textTransform: "uppercase" }}>Escolha sua unidade</div>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
+              <a href="/sertao" style={{ ...ui.buttonPrimary, textDecoration: "none" }}>Sertão</a>
+              <a href="/taiba" style={{ ...ui.buttonSecondary, textDecoration: "none" }}>Taíba (em breve)</a>
+            </div>
+          </div>
           <div style={ui.sectionSoft}>
             <div
               style={{

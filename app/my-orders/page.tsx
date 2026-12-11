@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import AppHeader from "@/components/AppHeader";
 import { supabase } from "@/lib/supabaseClient";
 import { money } from "@/lib/cart";
 import { ui } from "@/lib/ui";
+import { getStoreSlugFromPathname, storePath } from "@/lib/store-client";
 
 type OrderRow = {
   id: string;
@@ -93,13 +95,14 @@ function statusChipStyle(status: string): React.CSSProperties {
 }
 
 export default function MyOrdersPage() {
+  const storeSlug = getStoreSlugFromPathname(usePathname());
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [orders, setOrders] = useState<OrderRow[]>([]);
 
   useEffect(() => {
     loadOrders();
-  }, []);
+  }, [storeSlug]);
 
   async function loadOrders() {
     setLoading(true);
@@ -118,6 +121,7 @@ export default function MyOrdersPage() {
       .from("orders")
       .select("id, order_code, created_at, fulfillment, bairro_name, payment, total_final, status, tracking_code")
       .eq("user_id", user.id)
+      .eq("store_id", (await supabase.from("stores").select("id").eq("slug", storeSlug).single()).data?.id ?? "")
       .order("created_at", { ascending: false });
 
     setLoading(false);
@@ -143,7 +147,7 @@ export default function MyOrdersPage() {
         <section style={ui.pageNarrow}>
           <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
             <h1 style={ui.title}>Meus pedidos</h1>
-            <a href="/menu" style={{ textDecoration: "underline", fontSize: 14, color: "#e9dcff" }}>
+            <a href={storePath(storeSlug, "/menu")} style={{ textDecoration: "underline", fontSize: 14, color: "#e9dcff" }}>
               Voltar ao menu
             </a>
           </header>
@@ -168,7 +172,7 @@ export default function MyOrdersPage() {
 
           <div style={{ display: "grid", gap: 12, marginTop: 14 }}>
             {orders.map((o) => {
-              const trackingLink = `/order/${o.id}?code=${o.tracking_code}`;
+              const trackingLink = `${storePath(storeSlug, `/order/${o.id}`)}?code=${o.tracking_code}`;
 
               return (
                 <div key={o.id} style={ui.card}>

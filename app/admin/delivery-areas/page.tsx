@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { usePathname } from "next/navigation";
 import AppHeader from "@/components/AppHeader";
 import ToggleSwitch from "@/components/ui/ToggleSwitch";
 import { supabase } from "@/lib/supabaseClient";
 import { ui } from "@/lib/ui";
+import { getStoreSlugFromPathname } from "@/lib/store-client";
 import {
   createDeliveryAreaAction,
   deleteDeliveryAreaAction,
@@ -25,6 +27,7 @@ function toNum(v: string) {
 }
 
 export default function DeliveryAreasPage() {
+  const storeSlug = getStoreSlugFromPathname(usePathname());
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [areas, setAreas] = useState<DeliveryArea[]>([]);
@@ -39,9 +42,11 @@ export default function DeliveryAreasPage() {
     setLoading(true);
     setErr("");
 
+    const { data: store } = await supabase.from("stores").select("id").eq("slug", storeSlug).single();
     const { data, error } = await supabase
       .from("delivery_areas")
       .select("*")
+      .eq("store_id", store?.id ?? "")
       .order("sort_order", { ascending: true })
       .order("name", { ascending: true });
 
@@ -75,7 +80,7 @@ export default function DeliveryAreasPage() {
       fee: feeNum ?? 0,
       is_active: true,
       sort_order: Math.round(sortNum ?? 0),
-    });
+    }, storeSlug);
 
     if (!result.ok) {
       setErr(result.error);
@@ -89,7 +94,7 @@ export default function DeliveryAreasPage() {
   }
 
   async function updateArea(id: string, patch: Partial<DeliveryArea>) {
-    const result = await updateDeliveryAreaAction(id, patch);
+    const result = await updateDeliveryAreaAction(id, patch, storeSlug);
     if (!result.ok) {
       setErr(result.error);
       return;
@@ -100,7 +105,7 @@ export default function DeliveryAreasPage() {
   async function deleteArea(id: string) {
     if (!confirm("Apagar essa área?")) return;
 
-    const result = await deleteDeliveryAreaAction(id);
+    const result = await deleteDeliveryAreaAction(id, storeSlug);
     if (!result.ok) {
       setErr(result.error);
       return;

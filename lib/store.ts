@@ -1,22 +1,23 @@
 import { supabase } from "./supabaseClient"
+import { DEFAULT_STORE_SLUG } from "./store-client"
 
-export async function isStoreOpen(){
+export async function isStoreOpen(storeSlug = DEFAULT_STORE_SLUG){
 
-const {data}=await supabase
-.from("store_settings")
-.select("*")
-.single()
+const {data,error}=await supabase.rpc("get_store_settings_public", { p_slug: storeSlug })
 
-if(!data) return true
+if(error || !data) return true
 
-if(data.force_closed) return false
+const settings = Array.isArray(data) ? data[0] : data
+if(!settings) return true
+
+if(settings.force_closed) return false
 
 const now=new Date()
 
 const current=now.getHours()*60+now.getMinutes()
 
-const [oh,om]=data.open_time.split(":").map(Number)
-const [ch,cm]=data.close_time.split(":").map(Number)
+const [oh,om]=String(settings.open_time || "00:00").split(":").map(Number)
+const [ch,cm]=String(settings.close_time || "23:59").split(":").map(Number)
 
 const open=oh*60+om
 const close=ch*60+cm

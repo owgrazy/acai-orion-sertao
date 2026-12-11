@@ -6,6 +6,7 @@ export const ORDER_STATUSES = [
 ] as const;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{16,128}$/;
 const MODES = new Set(["acai", "sorvete", "mix", "milkshake"]);
 const PAYMENTS = new Set(["Pix", "Cartão", "Dinheiro"]);
 
@@ -34,7 +35,7 @@ export type SafeOrderInput = ReturnType<typeof parseSafeOrderInput>;
 export function parseSafeOrderInput(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new OrderValidationError("Pedido inválido.");
   const input = value as Record<string, unknown>;
-  const allowed = new Set(["customerName", "customerPhone", "fulfillment", "deliveryAreaId", "address", "payment", "changeFor", "items"]);
+  const allowed = new Set(["customerName", "customerPhone", "fulfillment", "deliveryAreaId", "address", "payment", "changeFor", "items", "idempotencyKey"]);
   if (Object.keys(input).some((key) => !allowed.has(key))) throw new OrderValidationError("O pedido contém campos não permitidos.");
 
   const fulfillment = input.fulfillment;
@@ -58,6 +59,13 @@ export function parseSafeOrderInput(value: unknown) {
     };
   });
 
+  const idempotencyKey = input.idempotencyKey == null
+    ? null
+    : text(input.idempotencyKey, "Chave de idempotência", 128);
+  if (idempotencyKey !== null && !IDEMPOTENCY_KEY.test(idempotencyKey)) {
+    throw new OrderValidationError("Chave de idempotência inválida.");
+  }
+
   return {
     customer_name: text(input.customerName, "Nome", 120) as string,
     customer_phone: text(input.customerPhone, "Telefone", 20) as string,
@@ -66,6 +74,7 @@ export function parseSafeOrderInput(value: unknown) {
     address: fulfillment === "delivery" ? text(input.address, "Endereço", 500) : null,
     payment: String(input.payment),
     change_for: input.payment === "Dinheiro" ? text(input.changeFor, "Troco", 40, false) : null,
+    idempotency_key: idempotencyKey,
     items,
   };
 }

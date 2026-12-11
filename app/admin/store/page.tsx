@@ -1,12 +1,15 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import { usePathname } from "next/navigation"
 import { supabase } from "@/lib/supabaseClient"
 import AppHeader from "@/components/AppHeader"
 import { ui } from "@/lib/ui"
 import { updateStoreSettingsAction } from "../actions"
+import { getStoreSlugFromPathname } from "@/lib/store-client"
 
 export default function AdminStorePage(){
+const storeSlug = getStoreSlugFromPathname(usePathname())
 
 const [open,setOpen]=useState("18:00")
 const [close,setClose]=useState("23:30")
@@ -15,9 +18,11 @@ const [saving,setSaving]=useState(false)
 
 async function load(){
 
+const { data: store } = await supabase.from("stores").select("id").eq("slug", storeSlug).single()
 const {data}=await supabase
 .from("store_settings")
 .select("*")
+.eq("store_id", store?.id ?? "")
 .single()
 
 if(!data) return
@@ -38,7 +43,7 @@ const result=await updateStoreSettingsAction({
 open_time:open,
 close_time:close,
 force_closed:closed
-})
+}, storeSlug)
 
 setSaving(false)
 

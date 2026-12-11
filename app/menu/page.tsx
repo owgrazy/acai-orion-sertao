@@ -1,6 +1,7 @@
 "use client";
 import { makeId } from "@/lib/id";
 import { useEffect, useMemo, useState } from "react";
+import { usePathname } from "next/navigation";
 import AppHeader from "@/components/AppHeader";
 import RadioPill from "@/components/ui/RadioPill";
 import CheckPill from "@/components/ui/CheckPill";
@@ -8,6 +9,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { addToCart, CartItem, getCart, itemTotalValue, money } from "@/lib/cart";
 import { isStoreOpen } from "@/lib/store";
 import { ui } from "@/lib/ui";
+import { getStoreSlugFromPathname, storePath } from "@/lib/store-client";
 
 type ProductType =
   | "size"
@@ -45,6 +47,8 @@ type Product = {
 const EXTRA_PRICE = 2;
 
 export default function MenuPage() {
+  const pathname = usePathname();
+  const storeSlug = getStoreSlugFromPathname(pathname);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
 
@@ -98,7 +102,7 @@ export default function MenuPage() {
   }, []);
 
   function refreshFloatingCart() {
-    const items = getCart();
+    const items = getCart(storeSlug);
     setCartCount(items.length);
     setCartTotal(items.reduce((acc, item) => acc + itemTotalValue(item), 0));
   }
@@ -108,13 +112,7 @@ export default function MenuPage() {
       setLoading(true);
       setErr("");
 
-      const { data, error } = await supabase
-        .from("products")
-        .select("*")
-        .eq("is_available", true)
-        .order("type", { ascending: true })
-        .order("sort_order", { ascending: true })
-        .order("name", { ascending: true });
+      const { data, error } = await supabase.rpc("get_store_catalog", { p_slug: storeSlug });
 
       setLoading(false);
 
@@ -134,7 +132,7 @@ export default function MenuPage() {
       setCombos(all.filter((p) => p.type === "combo"));
       setExtras(all.filter((p) => p.type === "extra"));
     })();
-  }, []);
+  }, [storeSlug]);
 
   useEffect(() => {
     setAcaiTypeId("");
@@ -275,7 +273,7 @@ export default function MenuPage() {
           createdAt: Date.now(),
         };
 
-        addToCart(item);
+        addToCart(item, storeSlug);
       }
     }
 
@@ -350,7 +348,7 @@ export default function MenuPage() {
       createdAt: Date.now(),
     };
 
-    addToCart(item);
+    addToCart(item, storeSlug);
     refreshFloatingCart();
     alert("Adicionado ao carrinho");
   }
@@ -392,7 +390,7 @@ export default function MenuPage() {
         <section style={{ ...ui.pageNarrow, paddingBottom: cartCount > 0 ? 110 : 18 }}>
           <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
             <h1 style={ui.title}>Monte seu pedido</h1>
-            <a href="/cart" style={{ textDecoration: "underline", fontSize: 14, color: "#e9dcff" }}>
+            <a href={storePath(storeSlug, "/cart")} style={{ textDecoration: "underline", fontSize: 14, color: "#e9dcff" }}>
               Ver carrinho
             </a>
           </header>
@@ -577,7 +575,7 @@ export default function MenuPage() {
             </button>
 
             <a
-              href="/cart"
+              href={storePath(storeSlug, "/cart")}
               style={{
                 ...ui.buttonSecondary,
                 flex: 1,
@@ -593,7 +591,7 @@ export default function MenuPage() {
 
       {cartCount > 0 ? (
         <a
-          href="/cart"
+          href={storePath(storeSlug, "/cart")}
           style={{
             position: "fixed",
             right: 16,

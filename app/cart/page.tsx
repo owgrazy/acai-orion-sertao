@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import AppHeader from "@/components/AppHeader";
 import {
@@ -20,6 +21,7 @@ import { isStoreOpen } from "@/lib/store";
 import { makeId } from "@/lib/id";
 import { ui } from "@/lib/ui";
 import { createOrderAction } from "./actions";
+import { getStoreSlugFromPathname, storePath } from "@/lib/store-client";
 
 type DeliveryArea = {
   id: string;
@@ -41,6 +43,8 @@ type CartGroup = {
 };
 
 export default function CartPage() {
+  const pathname = usePathname();
+  const storeSlug = getStoreSlugFromPathname(pathname);
   const [items, setItems] = useState<CartItem[]>([]);
   const [fulfillment, setFulfillment] = useState<Fulfillment>("delivery");
 
@@ -56,9 +60,10 @@ export default function CartPage() {
   const [changeFor, setChangeFor] = useState("");
 
   const [sending, setSending] = useState(false);
+  const idempotencyKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    setItems(getCart());
+    setItems(getCart(storeSlug));
     void (async () => {
       const { data } = await supabase.auth.getUser();
       const user = data?.user;
@@ -67,18 +72,13 @@ export default function CartPage() {
       if (profile?.full_name) setName(profile.full_name);
       if (profile?.phone) setPhone(profile.phone);
     })();
-  }, []);
+  }, [storeSlug]);
 
   async function loadAreas() {
     setAreasLoading(true);
     setAreasErr("");
 
-    const { data, error } = await supabase
-      .from("delivery_areas")
-      .select("*")
-      .eq("is_active", true)
-      .order("sort_order", { ascending: true })
-      .order("name", { ascending: true });
+    const { data, error } = await supabase.rpc("get_store_delivery_areas", { p_slug: storeSlug });
 
     setAreasLoading(false);
 
@@ -98,7 +98,7 @@ export default function CartPage() {
 
   useEffect(() => {
     loadAreas();
-  }, []);
+  }, [storeSlug]);
 
   useEffect(() => {
     if (fulfillment === "pickup") {
@@ -108,7 +108,7 @@ export default function CartPage() {
   }, [fulfillment]);
 
   function refreshCart() {
-    setItems(getCart());
+    setItems(getCart(storeSlug));
   }
 
   function addOneToGroup(group: CartGroup) {
@@ -129,13 +129,13 @@ export default function CartPage() {
     const first = group.items[0];
     if (!first) return;
 
-    removeFromCart(first.id);
+    removeFromCart(first.id, storeSlug);
     refreshCart();
   }
 
   function removeGroup(group: CartGroup) {
     if (!confirm(`Remover "${group.label}" do carrinho?`)) return;
-    group.items.forEach((it) => removeFromCart(it.id));
+    group.items.forEach((it) => removeFromCart(it.id, storeSlug));
     refreshCart();
   }
 
@@ -214,6 +214,7 @@ export default function CartPage() {
     setSending(true);
 
     try {
+      if (!idempotencyKeyRef.current) idempotencyKeyRef.current = crypto.randomUUID();
       const bairroName = fulfillment === "delivery" ? selectedArea?.name || "" : "";
       const addr = fulfillment === "delivery" ? address.trim() : "";
 
@@ -225,6 +226,7 @@ export default function CartPage() {
         address: fulfillment === "delivery" ? addr : null,
         payment,
         changeFor: payment === "Dinheiro" ? (changeFor.trim() || null) : null,
+        idempotencyKey: idempotencyKeyRef.current,
         items: items.map((item) => ({
           mode: item.mode,
           sizeId: item.sizeId || null,
@@ -235,7 +237,7 @@ export default function CartPage() {
         })),
       };
 
-      const result = await createOrderAction(payload);
+      const result = await createOrderAction(payload, storeSlug);
       if (!result.ok) {
         alert(`Erro ao salvar pedido: ${result.error}`);
         return;
@@ -246,7 +248,7 @@ export default function CartPage() {
       const trackingCode = result.order.tracking_code;
       const orderCode = result.order.order_code || orderId;
 
-      const trackingLink = `${window.location.origin}/order/${orderId}?code=${trackingCode}`;
+      const trackingLink = `${window.location.origin}${storePath(storeSlug, `/order/${orderId}`)}?code=${trackingCode}`;
 
       const text = buildWhatsAppText({
         items: authoritativeItems,
@@ -280,7 +282,7 @@ export default function CartPage() {
         <section style={ui.pageNarrow}>
           <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
             <h1 style={ui.title}>Carrinho</h1>
-            <a href="/menu" style={{ textDecoration: "underline", fontSize: 14, color: "#e9dcff" }}>
+            <a href={storePath(storeSlug, "/menu")} style={{ textDecoration: "underline", fontSize: 14, color: "#e9dcff" }}>
               Voltar ao menu
             </a>
           </header>
@@ -458,7 +460,8 @@ export default function CartPage() {
             <button
               onClick={() => {
                 if (!confirm("Limpar carrinho?")) return;
-                clearCart();
+                clearCart(storeSlug);
+                idempotencyKeyRef.current = null;
                 refreshCart();
               }}
               style={ui.buttonSecondary}
