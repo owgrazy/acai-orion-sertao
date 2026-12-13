@@ -253,6 +253,78 @@ export function parseStoreSettingsInput(input: unknown) {
   };
 }
 
+const WEEKDAYS = new Set([0, 1, 2, 3, 4, 5, 6]);
+function parseTimeValue(value: unknown, field: string) {
+  if (typeof value !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
+    throw new AdminValidationError(`${field} inválido.`);
+  }
+  return value;
+}
+
+export function parseStoreScheduleInput(input: unknown) {
+  const value = record(input);
+  onlyKeys(value, ["weekly", "exceptions", "temporary_closed_until", "temporary_close_reason", "force_closed"]);
+  if (!Array.isArray(value.weekly) || value.weekly.length !== 7) {
+    throw new AdminValidationError("Informe os sete dias da semana.");
+  }
+  const seen = new Set<number>();
+  const weekly = value.weekly.map((candidate, index) => {
+    const day = record(candidate);
+    onlyKeys(day, ["weekday", "is_enabled", "open_time", "close_time"]);
+    if (typeof day.weekday !== "number" || !Number.isInteger(day.weekday) || !WEEKDAYS.has(day.weekday) || seen.has(day.weekday)) {
+      throw new AdminValidationError(`Dia da semana inválido na linha ${index + 1}.`);
+    }
+    seen.add(day.weekday);
+    const isEnabled = booleanValue(day.is_enabled, "Status do dia");
+    return {
+      weekday: day.weekday,
+      is_enabled: isEnabled,
+      open_time: parseTimeValue(day.open_time, "Horário de abertura"),
+      close_time: parseTimeValue(day.close_time, "Horário de fechamento"),
+    };
+  });
+  if (seen.size !== 7) throw new AdminValidationError("Informe cada dia da semana uma única vez.");
+
+  if (value.exceptions !== undefined && !Array.isArray(value.exceptions)) {
+    throw new AdminValidationError("Exceções de calendário inválidas.");
+  }
+  const exceptionDates = new Set<string>();
+  const exceptions = (value.exceptions ?? []).map((candidate) => {
+    const item = record(candidate);
+    onlyKeys(item, ["exception_date", "is_closed", "open_time", "close_time", "reason"]);
+    if (typeof item.exception_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(item.exception_date) || exceptionDates.has(item.exception_date)) {
+      throw new AdminValidationError("Data excepcional inválida ou duplicada.");
+    }
+    exceptionDates.add(item.exception_date);
+    const isClosed = booleanValue(item.is_closed, "Status da exceção");
+    if (!isClosed) {
+      parseTimeValue(item.open_time, "Horário de abertura da exceção");
+      parseTimeValue(item.close_time, "Horário de fechamento da exceção");
+    }
+    return {
+      exception_date: item.exception_date,
+      is_closed: isClosed,
+      open_time: isClosed ? null : item.open_time,
+      close_time: isClosed ? null : item.close_time,
+      reason: nullableText(item.reason, 300),
+    };
+  });
+  let temporaryClosedUntil: string | null = null;
+  if (value.temporary_closed_until !== null && value.temporary_closed_until !== undefined && value.temporary_closed_until !== "") {
+    if (typeof value.temporary_closed_until !== "string" || Number.isNaN(Date.parse(value.temporary_closed_until))) {
+      throw new AdminValidationError("Período de fechamento temporário inválido.");
+    }
+    temporaryClosedUntil = new Date(value.temporary_closed_until).toISOString();
+  }
+  return {
+    weekly,
+    exceptions,
+    temporary_closed_until: temporaryClosedUntil,
+    temporary_close_reason: nullableText(value.temporary_close_reason, 300),
+    force_closed: booleanValue(value.force_closed, "Fechamento manual"),
+  };
+}
+
 export function parseStoreProfileInput(input: unknown) {
   const value = record(input);
   onlyKeys(value, [

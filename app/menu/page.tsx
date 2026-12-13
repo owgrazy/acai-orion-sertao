@@ -74,6 +74,7 @@ type StorePublic = {
   address_city: string | null;
   is_open: boolean;
   public_ordering_enabled: boolean;
+  status_message?: string | null;
 };
 
 export default function MenuPage() {
@@ -560,7 +561,7 @@ export default function MenuPage() {
               </div>
             </div>
             {storeProfile ? <div className="checkout-store-context__details">
-              <span className={`checkout-store-context__status ${storeProfile.is_open ? "is-open" : "is-closed"}`}><span aria-hidden="true">●</span>{storeProfile.is_open ? "Pedidos abertos" : "Pedidos fechados no momento"}</span>
+              <span className={`checkout-store-context__status ${storeProfile.is_open ? "is-open" : "is-closed"}`}><span aria-hidden="true">●</span>{storeProfile.status_message || (storeProfile.is_open ? "Pedidos abertos" : "Pedidos fechados no momento")}</span>
               <span className="checkout-store-context__address">{formatStoreAddress(storeProfile)}</span>
             </div> : null}
             <Link href="/" className="store-switch-link">Trocar unidade</Link>

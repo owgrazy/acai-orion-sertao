@@ -19,6 +19,7 @@ type Store = {
   whatsapp?: string | null;
   short_description?: string | null;
   catalog?: Featured[];
+  catalogTypes?: string[];
 };
 type Featured = { name: string; image_url: string | null; type: string };
 
@@ -87,12 +88,22 @@ export default function HomePage() {
             supabase.rpc("get_store_profile_public", { p_slug: store.slug }),
           ]);
           const publicProfile = (Array.isArray(profile) ? profile[0] : profile) as Partial<Store> | null;
-          const catalogItems: Featured[] = ((catalog ?? []) as Featured[]).filter((item: Featured) => item.image_url).slice(0, 3);
-          return { ...store, ...publicProfile, is_open: Boolean(publicProfile?.is_open), catalog: catalogItems };
+          const fullCatalog = (catalog ?? []) as Featured[];
+          const catalogItems: Featured[] = fullCatalog.filter((item: Featured) => item.image_url).slice(0, 3);
+          return {
+            ...store,
+            ...publicProfile,
+            is_open: Boolean(publicProfile?.is_open),
+            catalog: catalogItems,
+            // Featured cards are intentionally limited, but the category
+            // navigation must reflect the complete public catalog.
+            catalogTypes: fullCatalog.map((item) => item.type),
+          };
         }));
         setStores(enrichedStores);
-        const entries = enrichedStores.map((store) => [store.slug, store.catalog ?? []] as const);
-        const available = Array.from(new Set(entries.flatMap(([, items]) => items.map((item) => categoryLabels.get(item.type)).filter(Boolean) as string[])));
+        const available = Array.from(new Set(enrichedStores.filter((store) => store.public_ordering_enabled !== false).flatMap((store) =>
+          (store.catalogTypes ?? []).map((type) => categoryLabels.get(type)).filter(Boolean) as string[],
+        )));
         if (available.length) setCategories(available);
         setLoading(false);
       })();

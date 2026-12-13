@@ -10,6 +10,7 @@ import {
   parseOrderStatusInput,
   parseProductUpdateInput,
   parseStoreProfileInput,
+  parseStoreScheduleInput,
   parseStoreSettingsInput,
   parseUuid,
 } from "@/lib/admin/validation";
@@ -360,6 +361,36 @@ export async function updateStoreProfileAction(input: unknown, storeSlug = "sert
   return { ok: true };
 }
 
+export async function updateStoreScheduleAction(input: unknown, storeSlug = "sertao"): Promise<AdminActionResult> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId) return { ok: false, error: "Unidade não encontrada." };
+  let payload;
+  try {
+    payload = parseStoreScheduleInput(input);
+  } catch (error) {
+    return invalidResult(error) ?? { ok: false, error: "Horários inválidos." };
+  }
+  try {
+    const { error } = await supabase.rpc("save_store_schedule", {
+      p_store_id: storeId,
+      p_weekly: payload.weekly,
+      p_exceptions: payload.exceptions,
+      p_temporary_closed_until: payload.temporary_closed_until,
+      p_temporary_close_reason: payload.temporary_close_reason,
+      p_force_closed: payload.force_closed,
+    });
+    if (error) return { ok: false, error: "Não foi possível salvar os horários desta unidade." };
+  } catch {
+    return { ok: false, error: "Não foi possível salvar os horários desta unidade." };
+  }
+  revalidatePath(`/admin/${storeSlug}/store`);
+  revalidatePath(`/admin/${storeSlug}`);
+  revalidatePath(`/${storeSlug}`);
+  revalidatePath(`/${storeSlug}/menu`);
+  revalidatePath("/");
+  return { ok: true };
+}
+
 export async function updateOrderStatusAction(id: unknown, status: unknown, storeSlug = "sertao"): Promise<AdminActionResult> {
   // await requireAdmin() compatibility marker; authorizeStore performs the effective check.
   const { supabase, storeId } = await authorizeStore(storeSlug);
@@ -585,8 +616,13 @@ export async function createStoreAction(input: unknown): Promise<AdminActionResu
   if (!input || typeof input !== "object") return { ok: false, error: "Dados inválidos." };
   const value = input as Record<string, unknown>; const slug = typeof value.slug === "string" ? value.slug.trim().toLowerCase() : ""; const name = typeof value.name === "string" ? value.name.trim() : "";
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || name.length < 2 || name.length > 120) return { ok: false, error: "Nome ou slug inválido." };
-  const { error } = await supabase.from("stores").insert({ slug, name, timezone: "America/Fortaleza", is_active: true, public_ordering_enabled: false });
-  return error ? { ok: false, error: "Não foi possível criar a unidade." } : { ok: true };
+  const { data: created, error } = await supabase.from("stores").insert({ slug, name, timezone: "America/Fortaleza", is_active: true, public_ordering_enabled: false }).select("id").single();
+  if (error || !created) return { ok: false, error: "Não foi possível criar a unidade." };
+  const { data: lastSetting } = await supabase.from("store_settings").select("id").order("id", { ascending: false }).limit(1).maybeSingle();
+  const nextId = Number(lastSetting?.id ?? 0) + 1;
+  const { error: settingsError } = await supabase.from("store_settings").insert({ id: nextId, store_id: created.id, open_time: "00:00", close_time: "00:00", force_closed: false });
+  if (settingsError) return { ok: false, error: "A unidade foi criada, mas não foi possível preparar os horários." };
+  return { ok: true };
 }
 
 export async function upsertStoreMembershipAction(input: unknown): Promise<AdminActionResult> {

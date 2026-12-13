@@ -9,7 +9,7 @@ import { storePath } from "@/lib/store-client";
 import { notFound } from "next/navigation";
 
 type CatalogItem = { type: string; category: string | null; name: string; price: number | null; image_url: string | null };
-type StoreSettings = { open_time: string | null; close_time: string | null; force_closed?: boolean | null; is_open?: boolean | null };
+type StoreSettings = { open_time: string | null; close_time: string | null; force_closed?: boolean | null; is_open?: boolean | null; status_message?: string | null };
 
 export default async function StoreHome({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
@@ -40,7 +40,7 @@ export default async function StoreHome({ params }: { params: Promise<{ slug: st
       <AppHeader />
       <main>
         <OrionHero
-          description={enabled ? "Seu momento favorito do dia começa aqui. Monte sua delícia e receba onde estiver." : "Esta unidade está se preparando para receber pedidos online."}
+          description={publicSettings?.status_message || (enabled ? "Seu momento favorito do dia começa aqui. Monte sua delícia e receba onde estiver." : "Esta unidade está se preparando para receber pedidos online.")}
           primaryHref={`/${store.slug}/menu`}
           primaryLabel="Monte sua delícia"
           secondaryHref={isLogged ? storePath(store.slug, "/account") : storePath(store.slug, "/login")}

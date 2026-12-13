@@ -41,7 +41,7 @@ type DeliveryArea = {
 
 type Fulfillment = "delivery" | "pickup";
 type SavedAddress = { id: string; label: string; street: string; number: string; neighborhood: string; complement: string | null; reference: string | null };
-type StorePublic = { name: string; address: string | null; address_street: string | null; address_number: string | null; address_neighborhood: string | null; address_city: string | null; whatsapp: string | null; is_open: boolean; public_ordering_enabled: boolean };
+type StorePublic = { name: string; address: string | null; address_street: string | null; address_number: string | null; address_neighborhood: string | null; address_city: string | null; whatsapp: string | null; is_open: boolean; public_ordering_enabled: boolean; status_message?: string | null };
 
 type CartGroup = {
   key: string;
@@ -379,7 +379,7 @@ export default function CartPage() {
               </div>
             </div>
             {storeProfile ? <div className="checkout-store-context__details">
-              <span className={`checkout-store-context__status ${storeProfile.is_open ? "is-open" : "is-closed"}`}><span aria-hidden="true">●</span>{storeProfile.is_open ? "Pedidos abertos" : "Pedidos fechados no momento"}</span>
+              <span className={`checkout-store-context__status ${storeProfile.is_open ? "is-open" : "is-closed"}`}><span aria-hidden="true">●</span>{storeProfile.status_message || (storeProfile.is_open ? "Pedidos abertos" : "Pedidos fechados no momento")}</span>
               <span className="checkout-store-context__address">{formatStoreAddress(storeProfile)}</span>
             </div> : null}
             <Link href="/" className="store-switch-link" onClick={(event) => { if (items.length > 0) { event.preventDefault(); setSwitchConfirmOpen(true); } }}>Trocar unidade</Link>
