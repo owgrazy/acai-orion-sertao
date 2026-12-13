@@ -751,7 +751,7 @@ export default function MenuPage() {
                 )}
               </div>
 
-              <fieldset style={{ border: "none", padding: 0, marginTop: 10 }} disabled={!sizeId}>
+              <fieldset className="menu-addons-fieldset" style={{ border: "none", padding: 0, marginTop: 10 }} disabled={!sizeId}>
                 <ExtrasQuickNav groups={extraGroups} />
                 {extraGroups.map((group) => <ExtrasGroup key={group.key} id={extraGroupAnchor(group.label)} title={group.label} items={group.items} selected={extrasSelected} onToggle={toggleExtra} onPreview={setPreview} />)}
               </fieldset>
