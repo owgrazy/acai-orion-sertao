@@ -290,8 +290,8 @@ export default function MenuPage() {
     return Array.from(groups.values());
   }, [extras]);
 
-  const selectedGeneric = commercialConfigs.find((item) => item.product_group === customKind) ?? commercialConfigs[0];
-  const activeCommercial = selectedGeneric ?? commercial;
+  const selectedGeneric = commercialConfigs.find((item) => item.product_group === customKind && item.enabled === true) ?? null;
+  const activeCommercial = selectedGeneric ?? (commercial?.custom_enabled === true ? commercial : null);
   const customCents = parseBrazilianCents(customValue) ?? 0;
   const customValueValid = Boolean(activeCommercial && customCents > 0 && customCents >= activeCommercial.custom_min_cents && (activeCommercial.custom_max_cents == null || customCents <= activeCommercial.custom_max_cents));
   const customTier = customValueValid && activeCommercial ? selectCommercialTier(customCents, activeCommercial.tiers) : null;
@@ -314,8 +314,28 @@ export default function MenuPage() {
     const over = extrasSelected.length - includedExtrasForMount;
     return allowPaidExtras ? Math.max(0, over) : 0;
   }, [allowPaidExtras, customOpen, extrasSelected.length, includedExtrasForMount, sizeId]);
-  const extraPrice = commercial ? Number(commercial.extra_price_cents) / 100 : 2;
+  const extraPrice = Number((customOpen ? activeCommercial?.extra_price_cents : commercial?.extra_price_cents) ?? 0) / 100;
   const paidExtrasValue = paidExtrasCount * extraPrice;
+
+  const customModeEnabled = useCallback((group: "acai" | "sorvete" | "mix") =>
+    commercialConfigs.some((item) => item.product_group === group && item.enabled === true) ||
+    (group === "acai" && commercial?.custom_enabled === true), [commercial?.custom_enabled, commercialConfigs]);
+
+  const availableModes = useMemo(() => ({
+    acai: acaiTypes.length > 0 && (sizes.length > 0 || customModeEnabled("acai")),
+    sorvete: sorveteFlavors.length > 0 && (sizes.length > 0 || customModeEnabled("sorvete")),
+    mix: acaiTypes.length > 0 && sorveteFlavors.length > 0 && (sizes.length > 0 || customModeEnabled("mix")),
+    milkshake: milkshakes.length > 0,
+    bebida: bebidas.length > 0,
+    outro: outros.length > 0,
+    combo: combos.length > 0,
+  }), [acaiTypes.length, bebidas.length, combos.length, customModeEnabled, milkshakes.length, outros.length, sizes.length, sorveteFlavors.length]);
+
+  const firstAvailableMode = (Object.entries(availableModes).find(([, available]) => available)?.[0] ?? "acai") as Mode;
+
+  useEffect(() => {
+    if (mode !== "custom" && !availableModes[mode]) setMode(firstAvailableMode);
+  }, [availableModes, firstAvailableMode, mode]);
 
   useEffect(() => {
     if (!customOpen) return;
@@ -515,20 +535,14 @@ export default function MenuPage() {
               Ver carrinho
             </a>
           </header>
-          <section className="public-menu__guide" style={{ ...ui.sectionSoft, marginTop: 12 }}>
-            <b>Como pedir</b>
-            <p style={ui.subtitle}>Escolha um tamanho convencional ou personalize o valor quando essa opção estiver disponível. Depois escolha o açaí, os adicionais, entrega ou retirada e acompanhe o pedido.</p>
-            <p style={{ ...ui.subtitle, fontSize: 12 }}>As medidas em ml indicam a capacidade da embalagem. A montagem considera o valor escolhido; quando exibido, o peso é aproximado e considera o açaí com os adicionais inclusos.</p>
-          </section>
-
           <div className="menu-tabs">
-            <button className={`menu-tab${mode === "acai" ? " is-active" : ""}`} onClick={() => setMode("acai")}>Açaí</button>
-            <button className={`menu-tab${mode === "sorvete" ? " is-active" : ""}`} onClick={() => setMode("sorvete")}>Sorvete</button>
-            <button className={`menu-tab${mode === "mix" ? " is-active" : ""}`} onClick={() => setMode("mix")}>Açaí + Sorvete</button>
-            <button className={`menu-tab${mode === "milkshake" ? " is-active" : ""}`} onClick={() => setMode("milkshake")}>Milkshake</button>
-            <button className={`menu-tab${mode === "bebida" ? " is-active" : ""}`} onClick={() => setMode("bebida")}>Bebidas</button>
-            <button className={`menu-tab${mode === "outro" ? " is-active" : ""}`} onClick={() => setMode("outro")}>Outros</button>
-            <button className={`menu-tab${mode === "combo" ? " is-active" : ""}`} onClick={() => setMode("combo")}>Combos</button>
+            {availableModes.acai ? <button className={`menu-tab${mode === "acai" ? " is-active" : ""}`} onClick={() => setMode("acai")}>Açaí</button> : null}
+            {availableModes.sorvete ? <button className={`menu-tab${mode === "sorvete" ? " is-active" : ""}`} onClick={() => setMode("sorvete")}>Sorvete</button> : null}
+            {availableModes.mix ? <button className={`menu-tab${mode === "mix" ? " is-active" : ""}`} onClick={() => setMode("mix")}>Açaí + Sorvete</button> : null}
+            {availableModes.milkshake ? <button className={`menu-tab${mode === "milkshake" ? " is-active" : ""}`} onClick={() => setMode("milkshake")}>Milkshake</button> : null}
+            {availableModes.bebida ? <button className={`menu-tab${mode === "bebida" ? " is-active" : ""}`} onClick={() => setMode("bebida")}>Bebidas</button> : null}
+            {availableModes.outro ? <button className={`menu-tab${mode === "outro" ? " is-active" : ""}`} onClick={() => setMode("outro")}>Outros</button> : null}
+            {availableModes.combo ? <button className={`menu-tab${mode === "combo" ? " is-active" : ""}`} onClick={() => setMode("combo")}>Combos</button> : null}
           </div>
 
           {mode !== "milkshake" &&
@@ -558,7 +572,7 @@ export default function MenuPage() {
                   />
                 ))}
               </div>
-              {((mode === "acai" && (commercialConfigs.some((item) => item.product_group === "acai") || commercial?.custom_enabled)) || (mode === "sorvete" && commercialConfigs.some((item) => item.product_group === "sorvete")) || (mode === "mix" && commercialConfigs.some((item) => item.product_group === "mix"))) ? <button type="button" className="custom-inline-trigger" onClick={() => openCustomMode(mode === "mix" ? "mix" : mode === "sorvete" ? "sorvete" : "acai")}>Prefere escolher outro valor?</button> : null}
+              {((mode === "acai" && customModeEnabled("acai")) || (mode === "sorvete" && customModeEnabled("sorvete")) || (mode === "mix" && customModeEnabled("mix"))) ? <button type="button" className="custom-inline-trigger" onClick={() => openCustomMode(mode === "mix" ? "mix" : mode === "sorvete" ? "sorvete" : "acai")}>Prefere escolher outro valor?</button> : null}
             </section>
           )}
 

@@ -136,10 +136,20 @@ test("rota por slug usa o hero compartilhado e oferece suporte a uma terceira un
 test("personalização fica integrada à categoria e o peso fica restrito ao configurador", () => {
   const source = readFileSync("app/menu/page.tsx", "utf8");
   assert.doesNotMatch(source, />Personalizar açaí<\/button>/);
+  assert.doesNotMatch(source, /Como pedir/);
+  assert.doesNotMatch(source, /peso é aproximado/);
   assert.match(source, /custom-inline-trigger/);
   assert.doesNotMatch(source, /estimateWeightGrams\(Math\.round\(Number\(s\.price/);
   assert.match(source, /Peso aproximado: <b>\{customWeight\} g/);
   assert.match(source, /customOpen/);
+});
+
+test("cardápio só exibe modalidades e personalização habilitadas", () => {
+  const source = readFileSync("app/menu/page.tsx", "utf8");
+  assert.match(source, /const availableModes = useMemo/);
+  assert.match(source, /availableModes\.combo/);
+  assert.match(source, /item\.enabled === true/);
+  assert.match(source, /customModeEnabled/);
 });
 
 test("limite de sabores do sorvete usa a configuração comercial", () => {
