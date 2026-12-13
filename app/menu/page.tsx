@@ -185,6 +185,9 @@ export default function MenuPage() {
 
   useEffect(() => {
     setCustomOpen(false);
+    setCustomValue("");
+    setCustomKind(mode === "sorvete" || mode === "mix" ? mode : "acai");
+    setSizeId("");
     setAcaiTypeId("");
     setSorveteSelected([]);
     setExtrasSelected([]);
@@ -198,14 +201,6 @@ export default function MenuPage() {
     setPaidModalOpen(false);
     setPendingExtraId(null);
 
-    if (
-      mode === "milkshake" ||
-      mode === "bebida" ||
-      mode === "outro" ||
-      mode === "combo"
-    ) {
-      setSizeId("");
-    }
   }, [mode]);
 
   useEffect(() => {
@@ -295,15 +290,6 @@ export default function MenuPage() {
     return Array.from(groups.values());
   }, [extras]);
 
-  const paidExtrasCount = useMemo(() => {
-    if (!sizeId) return 0;
-    const over = extrasSelected.length - extrasLimit;
-    return allowPaidExtras ? Math.max(0, over) : 0;
-  }, [allowPaidExtras, extrasSelected.length, extrasLimit, sizeId]);
-
-  const extraPrice = commercial ? Number(commercial.extra_price_cents) / 100 : 2;
-  const paidExtrasValue = paidExtrasCount * extraPrice;
-
   const selectedGeneric = commercialConfigs.find((item) => item.product_group === customKind) ?? commercialConfigs[0];
   const activeCommercial = selectedGeneric ?? commercial;
   const customCents = parseBrazilianCents(customValue) ?? 0;
@@ -311,7 +297,8 @@ export default function MenuPage() {
   const customTier = customValueValid && activeCommercial ? selectCommercialTier(customCents, activeCommercial.tiers) : null;
   const customIncluded = customTier?.included_extras ?? 0;
   const customWeight = customValueValid && activeCommercial?.price_per_kg ? estimateWeightGrams(customCents, activeCommercial.price_per_kg) : 0;
-  const customPaidExtras = customValueValid ? Math.max(extrasSelected.length - customIncluded, 0) : 0;
+  const customExtraOverflow = customValueValid ? Math.max(extrasSelected.length - customIncluded, 0) : 0;
+  const customPaidExtras = allowPaidExtras ? customExtraOverflow : 0;
   const customSuggestion = customValueValid && activeCommercial ? nextCommercialSuggestion(customCents, activeCommercial.tiers) : null;
   const customValueError = customValue.trim() && activeCommercial
     ? customCents < activeCommercial.custom_min_cents
@@ -320,6 +307,46 @@ export default function MenuPage() {
         ? `O valor máximo por recipiente é ${money(activeCommercial.custom_max_cents / 100)}.`
         : null
     : null;
+
+  const includedExtrasForMount = customOpen ? customIncluded : extrasLimit;
+  const paidExtrasCount = useMemo(() => {
+    if (!sizeId && !customOpen) return 0;
+    const over = extrasSelected.length - includedExtrasForMount;
+    return allowPaidExtras ? Math.max(0, over) : 0;
+  }, [allowPaidExtras, customOpen, extrasSelected.length, includedExtrasForMount, sizeId]);
+  const extraPrice = commercial ? Number(commercial.extra_price_cents) / 100 : 2;
+  const paidExtrasValue = paidExtrasCount * extraPrice;
+
+  useEffect(() => {
+    if (!customOpen) return;
+    // Changing the custom value changes the commercial tier. Any previous
+    // consent to paid extras must be re-confirmed for the new tier.
+    setAllowPaidExtras(false);
+    setPaidModalOpen(false);
+    setPendingExtraId(null);
+  }, [customCents, customIncluded, customOpen]);
+
+  function openCustomMode(kind: "acai" | "sorvete" | "mix") {
+    setCustomKind(kind);
+    setCustomOpen(true);
+    setCustomValue("");
+    setSizeId("");
+    setAcaiTypeId("");
+    setSorveteSelected([]);
+    setExtrasSelected([]);
+    setAllowPaidExtras(false);
+    setPaidModalOpen(false);
+    setPendingExtraId(null);
+  }
+
+  function closeCustomMode() {
+    setCustomOpen(false);
+    setCustomValue("");
+    setExtrasSelected([]);
+    setAllowPaidExtras(false);
+    setPaidModalOpen(false);
+    setPendingExtraId(null);
+  }
 
   function addReadyProductMultiple(
     list: Product[],
@@ -367,7 +394,11 @@ export default function MenuPage() {
         setNotice(customValueError || "Informe um valor válido dentro das faixas configuradas.");
         return;
       }
-      addToCart({ id: makeId(), mode: "custom", customKind, commercialConfigId: activeCommercial.id, customValueCents: customCents, acaiTypeId: (customKind === "acai" || customKind === "mix") ? acaiTypeId : undefined, acaiTypeLabel: (customKind === "acai" || customKind === "mix") ? acaiTypes.find((item) => item.id === acaiTypeId)?.name : undefined, sorveteIds: (customKind === "sorvete" || customKind === "mix") ? sorveteSelected : [], sorveteLabels: (customKind === "sorvete" || customKind === "mix") ? sorveteSelected.map((id) => sorveteFlavors.find((item) => item.id === id)?.name).filter(Boolean) as string[] : [], extrasIds: extrasSelected, extrasLabels: extrasSelected.map((id) => extras.find((item) => item.id === id)?.name).filter(Boolean) as string[], includedExtrasCount: customIncluded, paidExtrasCount: customPaidExtras, paidExtrasUnitPrice: Number(activeCommercial.extra_price_cents ?? 0) / 100, estimatedWeightGrams: activeCommercial.show_weight_estimate ? customWeight : undefined, createdAt: Date.now() }, storeSlug);
+      if (extrasSelected.length > includedExtrasForMount && !allowPaidExtras) {
+        setNotice("Remova os adicionais excedentes ou confirme o pagamento dos extras.");
+        return;
+      }
+      addToCart({ id: makeId(), mode: "custom", customKind, commercialConfigId: activeCommercial.id, customValueCents: customCents, acaiTypeId: (customKind === "acai" || customKind === "mix") ? acaiTypeId : undefined, acaiTypeLabel: (customKind === "acai" || customKind === "mix") ? acaiTypes.find((item) => item.id === acaiTypeId)?.name : undefined, sorveteIds: (customKind === "sorvete" || customKind === "mix") ? sorveteSelected : [], sorveteLabels: (customKind === "sorvete" || customKind === "mix") ? sorveteSelected.map((id) => sorveteFlavors.find((item) => item.id === id)?.name).filter(Boolean) as string[] : [], extrasIds: extrasSelected, extrasLabels: extrasSelected.map((id) => extras.find((item) => item.id === id)?.name).filter(Boolean) as string[], includedExtrasCount: customIncluded, paidExtrasCount: allowPaidExtras ? customPaidExtras : 0, paidExtrasUnitPrice: Number(activeCommercial.extra_price_cents ?? 0) / 100, estimatedWeightGrams: activeCommercial.show_weight_estimate ? customWeight : undefined, createdAt: Date.now() }, storeSlug);
       refreshFloatingCart();
       setNotice(`${customKind === "mix" ? "Açaí + sorvete" : customKind === "sorvete" ? "Sorvete" : "Açaí"} personalizado adicionado ao carrinho.`);
       return;
@@ -511,7 +542,7 @@ export default function MenuPage() {
                   <ChoiceCard
                     key={s.id}
                     checked={sizeId === s.id}
-                    onSelect={() => setSizeId(s.id)}
+                    onSelect={() => { setCustomOpen(false); setCustomValue(""); setExtrasSelected([]); setAllowPaidExtras(false); setPaidModalOpen(false); setPendingExtraId(null); setSizeId(s.id); }}
                     title={`${s.size_ml}ml`}
                     subtitle={
                       <>
@@ -527,13 +558,13 @@ export default function MenuPage() {
                   />
                 ))}
               </div>
-              {((mode === "acai" && (commercialConfigs.some((item) => item.product_group === "acai") || commercial?.custom_enabled)) || (mode === "sorvete" && commercialConfigs.some((item) => item.product_group === "sorvete")) || (mode === "mix" && commercialConfigs.some((item) => item.product_group === "mix"))) ? <button type="button" className="custom-inline-trigger" onClick={() => { setCustomKind(mode === "mix" ? "mix" : mode); setCustomOpen(true); }}>Prefere escolher outro valor?</button> : null}
+              {((mode === "acai" && (commercialConfigs.some((item) => item.product_group === "acai") || commercial?.custom_enabled)) || (mode === "sorvete" && commercialConfigs.some((item) => item.product_group === "sorvete")) || (mode === "mix" && commercialConfigs.some((item) => item.product_group === "mix"))) ? <button type="button" className="custom-inline-trigger" onClick={() => openCustomMode(mode === "mix" ? "mix" : mode === "sorvete" ? "sorvete" : "acai")}>Prefere escolher outro valor?</button> : null}
             </section>
           )}
 
           {customOpen ? <>
             <section style={ui.section}>
-              <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "start" }}><div><b>Monte sua delícia do seu jeito</b><p style={ui.subtitle}>{activeCommercial?.guidance_text || "Escolha o valor desejado e veja os adicionais incluídos."}</p></div><button type="button" className="custom-inline-close" onClick={() => setCustomOpen(false)}>Voltar aos tamanhos</button></div>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "start" }}><div><b>Monte sua delícia do seu jeito</b><p style={ui.subtitle}>{activeCommercial?.guidance_text || "Escolha o valor desejado e veja os adicionais incluídos."}</p></div><button type="button" className="custom-inline-close" onClick={closeCustomMode}>Voltar aos tamanhos</button></div>
                <label className="field">Valor desejado (R$)<input value={customValue} onChange={(event) => setCustomValue(event.target.value)} inputMode="decimal" placeholder="23,00" style={ui.input} aria-invalid={Boolean(customValueError)} /><span className="field-hint">Permitido por recipiente: {activeCommercial?.custom_min_cents != null ? money(activeCommercial.custom_min_cents / 100) : "—"} a {activeCommercial?.custom_max_cents != null ? money(activeCommercial.custom_max_cents / 100) : "sem limite"}.</span>{customValueError ? <span className="field-error" role="alert">{customValueError}</span> : null}</label>
                <p style={ui.subtitle}>Adicionais incluídos: <b>{customValueValid ? customIncluded : "—"}</b>{activeCommercial?.show_weight_estimate && customWeight ? <> • Peso aproximado: <b>{customWeight} g</b></> : null}</p>
               {customSuggestion && customCents > 0 ? <p style={{ ...ui.subtitle, color: "var(--warning)" }}>Por mais {money(customSuggestion.additionalCents / 100)}, você libera {customSuggestion.includedExtras} adicionais.</p> : null}
@@ -786,7 +817,7 @@ export default function MenuPage() {
             </div>
 
             <p style={{ color: "#ece1ff", marginTop: 12, lineHeight: 1.5 }}>
-              Você já escolheu <b>{extrasLimit}</b> adicionais.
+              Você já selecionou <b>{extrasSelected.length}</b> adicionais (incluídos: <b>{includedExtrasForMount}</b>).
               <br />
               Quer adicionar mais? Cada extra custa <b>{money(extraPrice)}</b>.
             </p>

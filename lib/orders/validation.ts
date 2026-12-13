@@ -57,6 +57,16 @@ export function parseSafeOrderInput(value: unknown) {
     if (item.mode === "custom" && customKind !== null && !/^[a-z0-9_-]{1,40}$/i.test(customKind)) {
       throw new OrderValidationError("Modalidade personalizada inválida.");
     }
+    const hasSize = item.sizeId !== undefined && item.sizeId !== null && item.sizeId !== "";
+    const hasCustomValue = item.customValueCents !== undefined && item.customValueCents !== null && item.customValueCents !== "";
+    const hasCustomKind = item.customKind !== undefined && item.customKind !== null && item.customKind !== "";
+    const hasCommercialConfig = item.commercialConfigId !== undefined && item.commercialConfigId !== null && item.commercialConfigId !== "";
+    if (item.mode === "custom" && hasSize) {
+      throw new OrderValidationError("Uma montagem personalizada não pode incluir um tamanho convencional.");
+    }
+    if (item.mode !== "custom" && (hasCustomValue || hasCustomKind || hasCommercialConfig)) {
+      throw new OrderValidationError("Uma montagem convencional não pode incluir regras de valor personalizado.");
+    }
     const commercialConfigId = uuid(item.commercialConfigId, "Configuração comercial");
     return {
       mode: String(item.mode),
