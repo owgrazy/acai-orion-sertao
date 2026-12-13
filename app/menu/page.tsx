@@ -61,6 +61,11 @@ function extraGroupAnchor(label: string) {
   return `extras-${normalized || "outros"}`;
 }
 
+function formatExtraGroupLabel(label: string) {
+  const value = label.trim();
+  return value ? `${value.charAt(0).toLocaleUpperCase("pt-BR")}${value.slice(1)}` : "Outros adicionais";
+}
+
 type CommercialConfig = {
   id?: string;
   name?: string;
@@ -316,7 +321,11 @@ export default function MenuPage() {
       current.push(extra);
       groups.set(key, current);
     }
-    return Array.from(groups, ([key, items]) => ({ key, label: items[0]?.category?.trim() || "Outros adicionais", items }));
+    return Array.from(groups, ([key, items]) => ({
+      key,
+      label: formatExtraGroupLabel(items[0]?.category || "Outros adicionais"),
+      items,
+    }));
   }, [extras]);
 
   const selectedGeneric = commercialConfigs.find((item) => item.product_group === customKind && item.enabled === true) ?? null;
