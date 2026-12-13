@@ -3,6 +3,7 @@
 import { makeId } from "@/lib/id";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname } from "next/navigation";
+import Link from "next/link";
 import AppHeader from "@/components/AppHeader";
 import RadioPill from "@/components/ui/RadioPill";
 import CheckPill from "@/components/ui/CheckPill";
@@ -64,6 +65,17 @@ type CommercialConfig = {
   tiers: { threshold_cents: number; included_extras: number }[];
 };
 
+type StorePublic = {
+  name: string;
+  address: string | null;
+  address_street: string | null;
+  address_number: string | null;
+  address_neighborhood: string | null;
+  address_city: string | null;
+  is_open: boolean;
+  public_ordering_enabled: boolean;
+};
+
 export default function MenuPage() {
   const pathname = usePathname();
   const storeSlug = getStoreSlugFromPathname(pathname);
@@ -80,6 +92,7 @@ export default function MenuPage() {
   const [outros, setOutros] = useState<Product[]>([]);
   const [combos, setCombos] = useState<Product[]>([]);
   const [extras, setExtras] = useState<Product[]>([]);
+  const [storeProfile, setStoreProfile] = useState<StorePublic | null>(null);
   const [commercial, setCommercial] = useState<CommercialConfig | null>(null);
   const [commercialConfigs, setCommercialConfigs] = useState<CommercialConfig[]>([]);
   const [customKind, setCustomKind] = useState<"acai" | "sorvete" | "mix">("acai");
@@ -158,6 +171,7 @@ export default function MenuPage() {
       const { data, error } = await supabase.rpc("get_store_catalog", { p_slug: storeSlug });
       const { data: commercialData } = await supabase.rpc("get_store_commercial_config", { p_slug: storeSlug });
       const { data: genericCommercialData } = await supabase.rpc("get_store_commercial_configurations", { p_slug: storeSlug });
+      const { data: storeProfileData } = await supabase.rpc("get_store_profile_public", { p_slug: storeSlug });
 
       setLoading(false);
 
@@ -168,7 +182,9 @@ export default function MenuPage() {
 
       const all = (data || []) as Product[];
       const config = (Array.isArray(commercialData) ? commercialData[0] : commercialData) as CommercialConfig | null;
+      const profile = (Array.isArray(storeProfileData) ? storeProfileData[0] : storeProfileData) as StorePublic | null;
       if (config) setCommercial(config);
+      setStoreProfile(profile);
       const genericConfigs = (genericCommercialData || []) as CommercialConfig[];
       setCommercialConfigs(genericConfigs);
 
@@ -535,6 +551,20 @@ export default function MenuPage() {
               Ver carrinho
             </a>
           </header>
+          <section className="surface checkout-store-context" aria-label="Unidade do seu pedido">
+            <div className="checkout-store-context__heading">
+              <span className="checkout-store-context__icon" aria-hidden="true">⌖</span>
+              <div className="checkout-store-context__title">
+                <span className="eyebrow">Unidade do seu pedido</span>
+                <strong>{storeProfile?.name || storeSlug}</strong>
+              </div>
+            </div>
+            {storeProfile ? <div className="checkout-store-context__details">
+              <span className={`checkout-store-context__status ${storeProfile.is_open ? "is-open" : "is-closed"}`}><span aria-hidden="true">●</span>{storeProfile.is_open ? "Pedidos abertos" : "Pedidos fechados no momento"}</span>
+              <span className="checkout-store-context__address">{formatStoreAddress(storeProfile)}</span>
+            </div> : null}
+            <Link href="/" className="store-switch-link">Trocar unidade</Link>
+          </section>
           <div className="menu-tabs">
             {availableModes.acai ? <button className={`menu-tab${mode === "acai" ? " is-active" : ""}`} onClick={() => setMode("acai")}>Açaí</button> : null}
             {availableModes.sorvete ? <button className={`menu-tab${mode === "sorvete" ? " is-active" : ""}`} onClick={() => setMode("sorvete")}>Sorvete</button> : null}
@@ -853,6 +883,11 @@ export default function MenuPage() {
       ) : null}
     </>
   );
+}
+
+function formatStoreAddress(store: StorePublic) {
+  const parts = [store.address_street && `${store.address_street}${store.address_number ? `, ${store.address_number}` : ""}`, store.address_neighborhood, store.address_city].filter(Boolean);
+  return parts.join(" · ") || store.address || "Confira a unidade no checkout";
 }
 
 function ReadyProductsQuantitySection({

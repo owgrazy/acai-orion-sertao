@@ -152,6 +152,15 @@ test("cardápio só exibe modalidades e personalização habilitadas", () => {
   assert.match(source, /customModeEnabled/);
 });
 
+test("cardápio mantém a identificação dinâmica da unidade", () => {
+  const source = readFileSync("app/menu/page.tsx", "utf8");
+  assert.match(source, /get_store_profile_public/);
+  assert.match(source, /checkout-store-context/);
+  assert.match(source, /Unidade do seu pedido/);
+  assert.match(source, /Trocar unidade/);
+  assert.match(source, /formatStoreAddress/);
+});
+
 test("limite de sabores do sorvete usa a configuração comercial", () => {
   const source = readFileSync("app/menu/page.tsx", "utf8");
   assert.match(source, /const flavorProductGroup = customOpen \? customKind : mode === "mix" \? "mix" : "sorvete"/);
