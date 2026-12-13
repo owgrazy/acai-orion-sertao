@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { estimateWeightGrams, nextCommercialSuggestion, paidExtrasCount, selectCommercialTier } from "../lib/commercial.ts";
 import { buildWhatsAppText, itemTotalValue } from "../lib/cart.ts";
 import { parseBrazilianCents } from "../lib/money.ts";
+import { OrderValidationError, parseSafeOrderInput } from "../lib/orders/validation.ts";
 
 const tiers = [5, 10, 15, 26.99, 47.99].map((value, index) => ({ threshold_cents: Math.round(value * 100), included_extras: [2, 3, 4, 6, 7][index] }));
 
@@ -135,10 +136,29 @@ test("rota por slug usa o hero compartilhado e oferece suporte a uma terceira un
 test("personalização fica integrada à categoria e o peso fica restrito ao configurador", () => {
   const source = readFileSync("app/menu/page.tsx", "utf8");
   assert.doesNotMatch(source, />Personalizar açaí<\/button>/);
+  assert.doesNotMatch(source, /Como pedir/);
+  assert.doesNotMatch(source, /peso é aproximado/);
   assert.match(source, /custom-inline-trigger/);
   assert.doesNotMatch(source, /estimateWeightGrams\(Math\.round\(Number\(s\.price/);
   assert.match(source, /Peso aproximado: <b>\{customWeight\} g/);
   assert.match(source, /customOpen/);
+});
+
+test("cardápio só exibe modalidades e personalização habilitadas", () => {
+  const source = readFileSync("app/menu/page.tsx", "utf8");
+  assert.match(source, /const availableModes = useMemo/);
+  assert.match(source, /availableModes\.combo/);
+  assert.match(source, /item\.enabled === true/);
+  assert.match(source, /customModeEnabled/);
+});
+
+test("cardápio mantém a identificação dinâmica da unidade", () => {
+  const source = readFileSync("app/menu/page.tsx", "utf8");
+  assert.match(source, /get_store_profile_public/);
+  assert.match(source, /checkout-store-context/);
+  assert.match(source, /Unidade do seu pedido/);
+  assert.match(source, /Trocar unidade/);
+  assert.match(source, /formatStoreAddress/);
 });
 
 test("limite de sabores do sorvete usa a configuração comercial", () => {
@@ -156,7 +176,7 @@ test("peso personalizado respeita a preferência de exibição no snapshot do ca
 
 test("snapshot personalizado preserva adicionais pagos para carrinho e WhatsApp", () => {
   const source = readFileSync("app/menu/page.tsx", "utf8");
-  assert.match(source, /paidExtrasCount: customPaidExtras/);
+  assert.match(source, /paidExtrasCount: allowPaidExtras \? customPaidExtras : 0/);
   assert.ok(source.includes("paidExtrasUnitPrice: Number(activeCommercial.extra_price_cents ?? 0) / 100"));
   const text = buildWhatsAppText({
     items: [{ id: "custom-paid", mode: "custom", customValueCents: 1000, paidExtrasCount: 2, paidExtrasUnitPrice: 2, createdAt: 0 }],
@@ -164,6 +184,30 @@ test("snapshot personalizado preserva adicionais pagos para carrinho e WhatsApp"
   });
   assert.match(text, /Extras pagos: 2 x R\$ 2,00 = R\$ 4,00/);
   assert.match(text, /Subtotal: R\$ 14,00/);
+});
+
+test("montagens convencionais e personalizadas não podem compartilhar campos comerciais", () => {
+  const base = { customerName: "Teste", customerPhone: "85999999999", fulfillment: "pickup", payment: "Pix", items: [] as unknown[] };
+  assert.throws(() => parseSafeOrderInput({
+    ...base,
+    items: [{ mode: "custom", sizeId: "11111111-1111-4111-8111-111111111111", customValueCents: 1000 }],
+  }), (error: unknown) => error instanceof OrderValidationError && /tamanho convencional/i.test(error.message));
+  assert.throws(() => parseSafeOrderInput({
+    ...base,
+    items: [{ mode: "acai", sizeId: "11111111-1111-4111-8111-111111111111", customValueCents: 1000 }],
+  }), (error: unknown) => error instanceof OrderValidationError && /valor personalizado/i.test(error.message));
+});
+
+test("estado da montagem limpa transições e usa o contador real no modal", () => {
+  const menu = readFileSync("app/menu/page.tsx", "utf8");
+  const migration = readFileSync("supabase/migrations/20261226000000_commercial_mounting_integrity.sql", "utf8");
+  assert.match(menu, /Você já selecionou <b>\{extrasSelected\.length\}<\/b>/);
+  assert.match(menu, /function openCustomMode/);
+  assert.match(menu, /setSizeId\(""\)/);
+  assert.match(menu, /Remova os adicionais excedentes ou confirme o pagamento/);
+  assert.match(migration, /custom mounting cannot include conventional size/);
+  assert.match(migration, /conventional mounting cannot include custom commercial fields/);
+  assert.match(migration, /create_order_secure_commercial_legacy/);
 });
 
 test("painel comercial é contextual por unidade e usa BRL sem compatibilidade legada na UI", () => {
