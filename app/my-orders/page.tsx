@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import AppHeader from "@/components/AppHeader";
 import { supabase } from "@/lib/supabaseClient";
@@ -100,11 +100,7 @@ export default function MyOrdersPage() {
   const [err, setErr] = useState("");
   const [orders, setOrders] = useState<OrderRow[]>([]);
 
-  useEffect(() => {
-    loadOrders();
-  }, [storeSlug]);
-
-  async function loadOrders() {
+  const loadOrders = useCallback(async () => {
     setLoading(true);
     setErr("");
 
@@ -131,13 +127,18 @@ export default function MyOrdersPage() {
       return;
     }
 
-    const list = ((data || []) as any[]).map((o) => ({
+    const list = ((data || []) as OrderRow[]).map((o) => ({
       ...o,
       total_final: Number(o.total_final || 0),
     }));
 
     setOrders(list);
-  }
+  }, [storeSlug]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void loadOrders(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadOrders]);
 
   return (
     <>
@@ -172,7 +173,7 @@ export default function MyOrdersPage() {
 
           <div style={{ display: "grid", gap: 12, marginTop: 14 }}>
             {orders.map((o) => {
-              const trackingLink = `${storePath(storeSlug, `/order/${o.id}`)}?code=${o.tracking_code}`;
+              const trackingLink = `${window.location.origin}/p/${o.tracking_code}`;
 
               return (
                 <div key={o.id} style={ui.card}>

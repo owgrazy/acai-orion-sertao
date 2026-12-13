@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Açaí Órion Sertão",
-  description: "Delivery online do Açaí Órion Sertão",
+  title: "Açaí Órion — o açaí que te leva às estrelas",
+  description: "Peça açaí, sorvetes e milkshakes pelo delivery Órion.",
 };
 
 export default function RootLayout({
@@ -12,7 +12,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="pt-BR" suppressHydrationWarning>
       <body className="antialiased">
         {children}
       </body>

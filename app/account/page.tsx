@@ -17,6 +17,9 @@ export default function AccountPage() {
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
+  const [originStore, setOriginStore] = useState<{ name: string; slug: string } | null>(null);
+  const [preferredStore, setPreferredStore] = useState("");
+  const [stores, setStores] = useState<{ id: string; name: string; slug: string }[]>([]);
 
   async function loadProfile() {
     setLoading(true);
@@ -36,7 +39,7 @@ export default function AccountPage() {
 
     const { data, error } = await supabase
       .from("profiles")
-      .select("full_name, phone")
+      .select("full_name, phone, preferred_store_id, origin_store_id")
       .eq("id", user.id)
       .maybeSingle();
 
@@ -49,6 +52,11 @@ export default function AccountPage() {
 
     setFullName(data?.full_name || "");
     setPhone(data?.phone || "");
+    setPreferredStore(data?.preferred_store_id || "");
+    const { data: storeRows } = await supabase.from("stores").select("id,name,slug").eq("is_active", true).order("name");
+    const availableStores = (storeRows || []) as { id: string; name: string; slug: string }[];
+    setStores(availableStores);
+    setOriginStore(availableStores.find((store) => store.id === data?.origin_store_id) || null);
   }
 
   useEffect(() => {
@@ -91,6 +99,13 @@ export default function AccountPage() {
 
     if (error) {
       setErr(error.message);
+      return;
+    }
+
+    const { error: preferenceError } = await supabase.rpc("set_preferred_store", { p_store_id: preferredStore || null });
+    if (preferenceError) {
+      setSaving(false);
+      setErr("Seus dados foram salvos, mas não foi possível atualizar a unidade preferida.");
       return;
     }
 
@@ -154,6 +169,14 @@ export default function AccountPage() {
               >
                 {saving ? "Salvando..." : "Salvar dados"}
               </button>
+              <label style={{ display: "grid", gap: 6, marginTop: 14 }}>
+                Unidade preferida
+                <select value={preferredStore} onChange={(e) => setPreferredStore(e.target.value)} style={ui.input}>
+                  <option value="">Escolher depois</option>
+                  {stores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}
+                </select>
+                <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>{originStore ? `Unidade de origem: ${originStore.name}. Você pode trocar a preferência quando quiser.` : "Nenhuma unidade de origem foi registrada para esta conta."}</span>
+              </label>
             </section>
           ) : null}
         </section>

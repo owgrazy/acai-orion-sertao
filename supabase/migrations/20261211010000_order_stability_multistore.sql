@@ -15,6 +15,8 @@ begin
   end if;
   if to_regprocedure('public.set_status_updated_at()') is not null then
     alter function public.set_status_updated_at() set search_path = '';
+    revoke all on function public.set_status_updated_at() from public, anon, authenticated;
+    grant execute on function public.set_status_updated_at() to postgres, service_role;
   end if;
 end
 $$;
@@ -56,7 +58,7 @@ declare
   v_payment text := p_order->>'payment';
 begin
   if p_store_id is null or not exists (
-   select 1 from public.stores s where s.id = p_store_id and s.is_active
+   select 1 from public.stores s where s.id = p_store_id and s.is_active and s.public_ordering_enabled
   ) then
     raise exception 'invalid store' using errcode = '22023';
   end if;
@@ -94,7 +96,7 @@ begin
   end if;
 
   select timezone into v_store_timezone
-   from public.stores s where s.id = p_store_id and s.is_active;
+   from public.stores s where s.id = p_store_id and s.is_active and s.public_ordering_enabled;
 
   select * into v_store
   from public.store_settings s
@@ -102,8 +104,14 @@ begin
   order by s.id limit 1;
   if found and (
     v_store.force_closed = true
-    or (pg_catalog.timezone(v_store_timezone, pg_catalog.now()))::time
-       not between v_store.open_time::time and v_store.close_time::time
+    or not case
+      when v_store.open_time::time = v_store.close_time::time then true
+      when v_store.open_time::time < v_store.close_time::time then
+        (pg_catalog.timezone(v_store_timezone, pg_catalog.now()))::time between v_store.open_time::time and v_store.close_time::time
+      else
+        (pg_catalog.timezone(v_store_timezone, pg_catalog.now()))::time >= v_store.open_time::time
+        or (pg_catalog.timezone(v_store_timezone, pg_catalog.now()))::time <= v_store.close_time::time
+    end
   ) then
     raise exception 'store is closed' using errcode = 'P0001';
   end if;

@@ -45,10 +45,10 @@ export async function requireStoreAdmin(storeSlug: string) {
   if (!auth.user) redirect("/login");
   const slug = normalizeStoreSlug(storeSlug);
   if (!slug) redirect("/");
-  const { data: profile } = await supabase.from("profiles").select("role").eq("id", auth.user.id).maybeSingle();
-  if (profile?.role === "admin") return { supabase, userId: auth.user.id, global: true as const };
   const { data: store } = await supabase.from("stores").select("id").eq("slug", slug).eq("is_active", true).maybeSingle();
   if (!store) redirect("/");
+  const { data: profile } = await supabase.from("profiles").select("role").eq("id", auth.user.id).maybeSingle();
+  if (profile?.role === "admin") return { supabase, userId: auth.user.id, global: true as const, storeId: store.id };
   const { data: membership } = await supabase
     .from("store_memberships")
     .select("store_id, profile_id, role")

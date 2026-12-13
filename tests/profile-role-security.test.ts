@@ -28,3 +28,13 @@ test("hotfix preserva o trigger existente e não altera dados", async () => {
 
   assert.doesNotMatch(sql, /drop trigger|create trigger|delete from|update public\.profiles\s+set/i);
 });
+
+test("origem de unidade não reutiliza metadata para autorização", async () => {
+  const sql = await readFile("supabase/migrations/20261223000000_profile_store_preference.sql", "utf8");
+  assert.match(sql, /origin_store_id/);
+  assert.match(sql, /preferred_store_id/);
+  assert.match(sql, /set_preferred_store/);
+  assert.match(sql, /'customer'/i);
+  assert.doesNotMatch(sql, /raw_user_meta_data->>'role'/i);
+  assert.match(sql, /revoke all on function public\.set_preferred_store\(uuid\) from public, anon/i);
+});

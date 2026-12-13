@@ -1,244 +1,35 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname } from "next/navigation";
-import AppHeader from "@/components/AppHeader";
 import ToggleSwitch from "@/components/ui/ToggleSwitch";
+import { ConfirmDialog } from "@/components/ui/Toast";
 import { supabase } from "@/lib/supabaseClient";
 import { ui } from "@/lib/ui";
 import { getStoreSlugFromPathname } from "@/lib/store-client";
-import {
-  createDeliveryAreaAction,
-  deleteDeliveryAreaAction,
-  updateDeliveryAreaAction,
-} from "../actions";
+import { createDeliveryAreaAction, deleteDeliveryAreaAction, updateDeliveryAreaAction } from "../actions";
 
-type DeliveryArea = {
-  id: string;
-  name: string;
-  fee: number;
-  is_active: boolean;
-  sort_order: number;
-};
-
-function toNum(v: string) {
-  const n = Number(String(v).replace(",", "."));
-  return isFinite(n) ? n : null;
-}
+type DeliveryArea = { id: string; name: string; fee: number; is_active: boolean; sort_order: number };
+function centsToBrl(value: number) { return Number(value || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
+function parseMoney(value: string) { const parsed = Number(value.replace(/[^0-9,.-]/g, "").replace(/\./g, "").replace(",", ".")); return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0; }
 
 export default function DeliveryAreasPage() {
   const storeSlug = getStoreSlugFromPathname(usePathname());
-  const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState("");
-  const [areas, setAreas] = useState<DeliveryArea[]>([]);
-
-  const [name, setName] = useState("");
-  const [fee, setFee] = useState("");
-  const [sortOrder, setSortOrder] = useState("0");
-
-  const canSave = useMemo(() => name.trim().length >= 2, [name]);
-
-  async function load() {
-    setLoading(true);
-    setErr("");
-
-    const { data: store } = await supabase.from("stores").select("id").eq("slug", storeSlug).single();
-    const { data, error } = await supabase
-      .from("delivery_areas")
-      .select("*")
-      .eq("store_id", store?.id ?? "")
-      .order("sort_order", { ascending: true })
-      .order("name", { ascending: true });
-
-    setLoading(false);
-
-    if (error) {
-      setErr(error.message);
-      return;
-    }
-
-    const list = ((data || []) as DeliveryArea[]).map((x: any) => ({
-      ...x,
-      fee: Number(x.fee || 0),
-    }));
-
-    setAreas(list);
-  }
-
-  useEffect(() => {
-    load();
-  }, []);
-
-  async function addArea() {
-    if (!canSave) return;
-
-    const feeNum = toNum(fee);
-    const sortNum = toNum(sortOrder);
-
-    const result = await createDeliveryAreaAction({
-      name: name.trim(),
-      fee: feeNum ?? 0,
-      is_active: true,
-      sort_order: Math.round(sortNum ?? 0),
-    }, storeSlug);
-
-    if (!result.ok) {
-      setErr(result.error);
-      return;
-    }
-
-    setName("");
-    setFee("");
-    setSortOrder("0");
-    load();
-  }
-
-  async function updateArea(id: string, patch: Partial<DeliveryArea>) {
-    const result = await updateDeliveryAreaAction(id, patch, storeSlug);
-    if (!result.ok) {
-      setErr(result.error);
-      return;
-    }
-    load();
-  }
-
-  async function deleteArea(id: string) {
-    if (!confirm("Apagar essa área?")) return;
-
-    const result = await deleteDeliveryAreaAction(id, storeSlug);
-    if (!result.ok) {
-      setErr(result.error);
-      return;
-    }
-
-    load();
-  }
-
-  return (
-    <>
-      <AppHeader />
-
-      <main style={ui.appBg}>
-        <section style={ui.page}>
-          <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-            <h1 style={ui.title}>Admin: Áreas de delivery</h1>
-            <div style={{ display: "flex", gap: 10 }}>
-              <a href="/admin" style={{ color: "#e9dcff", textDecoration: "underline", fontSize: 14 }}>
-                Voltar
-              </a>
-              <a href="/cart" style={{ color: "#e9dcff", textDecoration: "underline", fontSize: 14 }}>
-                Ver carrinho
-              </a>
-            </div>
-          </header>
-
-          {err ? <p style={{ color: "#ff9d9d", marginTop: 10 }}>Erro: {err}</p> : null}
-
-          <section style={ui.section}>
-            <b style={{ color: "#fff" }}>Nova área</b>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr auto", gap: 10, marginTop: 12 }}>
-              <label style={{ display: "grid", gap: 6, color: "#f2eaff" }}>
-                Bairro
-                <input value={name} onChange={(e) => setName(e.target.value)} style={ui.input} />
-              </label>
-
-              <label style={{ display: "grid", gap: 6, color: "#f2eaff" }}>
-                Taxa
-                <input value={fee} onChange={(e) => setFee(e.target.value)} style={ui.input} />
-              </label>
-
-              <label style={{ display: "grid", gap: 6, color: "#f2eaff" }}>
-                Ordem de exibição
-                <input value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} style={ui.input} />
-              </label>
-
-              <button
-                onClick={addArea}
-                disabled={!canSave}
-                style={{ ...ui.buttonPrimary, alignSelf: "end", opacity: canSave ? 1 : 0.6 }}
-              >
-                Salvar
-              </button>
-            </div>
-          </section>
-
-          <section style={ui.section}>
-            <b style={{ color: "#fff" }}>Lista</b>
-
-            {loading ? (
-              <p style={{ color: "#ece1ff", marginTop: 12 }}>Carregando…</p>
-            ) : areas.length === 0 ? (
-              <p style={{ color: "#ece1ff", marginTop: 12 }}>Nenhuma área cadastrada.</p>
-            ) : (
-              <div style={{ display: "grid", gap: 12, marginTop: 14 }}>
-                {areas.map((a) => (
-                  <div key={a.id} style={ui.card}>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-                      <div>
-                        <b style={{ color: "#fff", fontSize: 18 }}>{a.name}</b>
-                        <div style={{ color: "#ddd0f6", fontSize: 13, marginTop: 6 }}>
-                          Taxa: R$ {Number(a.fee || 0).toFixed(2)} • ordem: {a.sort_order ?? 0}
-                        </div>
-                      </div>
-
-                      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                        <ToggleSwitch
-                          checked={a.is_active}
-                          onChange={() => updateArea(a.id, { is_active: !a.is_active })}
-                        />
-
-                        <button onClick={() => deleteArea(a.id)} style={ui.buttonGhost}>
-                          Apagar
-                        </button>
-                      </div>
-                    </div>
-
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginTop: 12 }}>
-                      <label style={{ display: "grid", gap: 6, color: "#f2eaff" }}>
-                        Bairro
-                        <input
-                          defaultValue={a.name}
-                          onBlur={(e) => updateArea(a.id, { name: e.target.value })}
-                          style={ui.input}
-                        />
-                      </label>
-
-                      <label style={{ display: "grid", gap: 6, color: "#f2eaff" }}>
-                        Taxa
-                        <input
-                          defaultValue={String(a.fee ?? 0)}
-                          onBlur={(e) => {
-                            const v = toNum(e.target.value);
-                            updateArea(a.id, { fee: v ?? 0 });
-                          }}
-                          style={ui.input}
-                        />
-                      </label>
-
-                      <label style={{ display: "grid", gap: 6, color: "#f2eaff" }}>
-                        Ordem de exibição
-                        <input
-                          defaultValue={String(a.sort_order ?? 0)}
-                          onBlur={(e) => {
-                            const v = toNum(e.target.value);
-                            updateArea(a.id, { sort_order: Math.round(v ?? 0) });
-                          }}
-                          style={ui.input}
-                        />
-                      </label>
-                    </div>
-
-                    <p style={{ marginTop: 10, color: "#dcccff", fontSize: 13 }}>
-                      Editou? Sai do campo que salva.
-                    </p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </section>
-      </main>
-    </>
-  );
+  const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false); const [err, setErr] = useState(""); const [notice, setNotice] = useState("");
+  const [areas, setAreas] = useState<DeliveryArea[]>([]); const [search, setSearch] = useState(""); const [showForm, setShowForm] = useState(false); const [editingId, setEditingId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<DeliveryArea | null>(null);
+  const [name, setName] = useState(""); const [fee, setFee] = useState(""); const [sortOrder, setSortOrder] = useState("0");
+  const load = useCallback(async () => { setLoading(true); setErr(""); const { data: store } = await supabase.from("stores").select("id").eq("slug", storeSlug).single(); const { data, error } = await supabase.from("delivery_areas").select("id,name,fee,is_active,sort_order").eq("store_id", store?.id ?? "").order("sort_order").order("name"); setLoading(false); if (error) { setErr("Não foi possível carregar as áreas."); return; } setAreas((data ?? []).map((area: { id: string; name: string; fee: number | string; is_active: boolean; sort_order: number }) => ({ ...area, fee: Number(area.fee || 0) }))); }, [storeSlug]);
+  useEffect(() => { const timer = window.setTimeout(() => { void load(); }, 0); return () => window.clearTimeout(timer); }, [load]);
+  const filtered = useMemo(() => { const query = search.trim().toLowerCase(); return areas.filter((area) => !query || area.name.toLowerCase().includes(query)); }, [areas, search]);
+  function resetForm() { setName(""); setFee(""); setSortOrder("0"); setEditingId(null); setShowForm(false); }
+  function beginEdit(area: DeliveryArea) { setEditingId(area.id); setName(area.name); setFee(area.fee.toFixed(2).replace(".", ",")); setSortOrder(String(area.sort_order ?? 0)); setShowForm(true); }
+  async function saveArea() { if (name.trim().length < 2) { setErr("Informe o bairro ou localidade."); return; } setSaving(true); setErr(""); setNotice(""); const payload = { name: name.trim(), fee: parseMoney(fee), sort_order: Math.round(Number(sortOrder) || 0), is_active: true }; const result = editingId ? await updateDeliveryAreaAction(editingId, payload, storeSlug) : await createDeliveryAreaAction(payload, storeSlug); setSaving(false); if (!result.ok) { setErr(result.error); return; } setNotice(editingId ? "Área atualizada." : "Área criada."); resetForm(); await load(); }
+  async function toggle(area: DeliveryArea) { const result = await updateDeliveryAreaAction(area.id, { is_active: !area.is_active }, storeSlug); if (!result.ok) { setErr(result.error); return; } setNotice("Status atualizado."); await load(); }
+  async function remove(area: DeliveryArea) { const result = await deleteDeliveryAreaAction(area.id, storeSlug); if (!result.ok) { setErr(result.error); return; } setNotice("Área excluída."); await load(); }
+  return <><ConfirmDialog open={Boolean(pendingDelete)} title="Excluir área de entrega" message={pendingDelete ? `Excluir a área ${pendingDelete.name}?` : ""} confirmLabel="Excluir" destructive onConfirm={() => { if (pendingDelete) void remove(pendingDelete); setPendingDelete(null); }} onCancel={() => setPendingDelete(null)} /><main style={ui.appBg}><section style={ui.page}><header className="admin-page-header"><div><p className="eyebrow">Unidade {storeSlug}</p><h1 style={ui.title}>Áreas de entrega</h1><p style={ui.subtitle}>Defina bairros, taxas e disponibilidade sem alterar pedidos históricos.</p></div><button type="button" className="btn btn--primary" onClick={() => { setEditingId(null); setName(""); setFee(""); setSortOrder("0"); setShowForm((value) => !value); }}>{showForm ? "Fechar formulário" : "Nova área"}</button></header>
+    {err ? <p className="feedback feedback--error" role="alert">{err}</p> : null}{notice ? <p className="feedback feedback--success" role="status">{notice}</p> : null}
+    {showForm ? <section className="admin-card" aria-label="Formulário de área"><h2>{editingId ? "Editar área" : "Nova área"}</h2><div className="form-grid"><label className="field">Bairro ou localidade<input value={name} onChange={(event) => setName(event.target.value)} placeholder="Ex.: Centro" /></label><label className="field">Taxa de entrega (R$)<input inputMode="decimal" value={fee} onChange={(event) => setFee(event.target.value)} placeholder="0,00" /></label><label className="field">Ordem de exibição<input type="number" value={sortOrder} onChange={(event) => setSortOrder(event.target.value)} /></label></div><div className="form-actions"><button type="button" className="btn btn--primary" disabled={saving} onClick={() => void saveArea()}>{saving ? "Salvando…" : "Salvar área"}</button><button type="button" className="btn btn--ghost" onClick={resetForm}>Cancelar</button></div></section> : null}
+    <section className="admin-card" style={{ marginTop: 16 }}><div className="admin-toolbar"><label className="field">Pesquisar áreas<input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Digite um bairro" /></label><span className="field-hint">{filtered.length} de {areas.length} áreas</span></div>{loading ? <p className="field-hint">Carregando áreas…</p> : filtered.length === 0 ? <p className="empty-state">Nenhuma área encontrada.</p> : <div className="compact-list">{filtered.map((area) => <article className="compact-row" key={area.id}><div><strong>{area.name}</strong><span>{centsToBrl(area.fee)} · ordem {area.sort_order ?? 0}</span></div><div className="compact-row__actions"><ToggleSwitch checked={area.is_active} onChange={() => void toggle(area)} /><button type="button" className="btn btn--secondary" onClick={() => beginEdit(area)}>Editar</button><button type="button" className="btn btn--danger" onClick={() => setPendingDelete(area)}>Excluir</button></div></article>)}</div>}</section>
+  </section></main></>;
 }

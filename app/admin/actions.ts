@@ -9,6 +9,7 @@ import {
   parseDeliveryAreaUpdateInput,
   parseOrderStatusInput,
   parseProductUpdateInput,
+  parseStoreProfileInput,
   parseStoreSettingsInput,
   parseUuid,
 } from "@/lib/admin/validation";
@@ -31,6 +32,31 @@ async function authorizeStore(slug = "sertao") {
   const access = await requireStoreAdmin(slug);
   const storeId = await getStoreId(access.supabase, slug);
   return { ...access, storeId };
+}
+
+type ProductCategory = { id: string; name: string; sort_order: number };
+
+async function resolveProductCategory(
+  supabase: ServerSupabase,
+  storeId: string,
+  payload: Record<string, unknown>,
+  hasCategoryFields: boolean
+) {
+  if (!hasCategoryFields) return { payload };
+  const categoryId = payload.category_id;
+  const categoryName = payload.category;
+  if (categoryId === null || categoryId === "") {
+    if (categoryName === null || categoryName === undefined || categoryName === "") {
+      return { payload: { ...payload, category_id: null, category: null } };
+    }
+  }
+  let query = supabase.from("product_categories").select("id,name").eq("store_id", storeId);
+  if (typeof categoryId === "string" && categoryId) query = query.eq("id", categoryId);
+  else if (typeof categoryName === "string" && categoryName.trim()) query = query.ilike("name", categoryName.trim());
+  else return { error: "Categoria inválida." };
+  const { data, error } = await query.maybeSingle();
+  if (error || !data) return { error: "Categoria não encontrada nesta unidade." };
+  return { payload: { ...payload, category_id: data.id, category: data.name } };
 }
 
 function invalidResult(error: unknown): AdminActionResult | null {
@@ -63,7 +89,9 @@ export async function createProductAction(input: unknown, storeSlug = "sertao"):
   }
 
   if (!storeId) return { ok: false, error: "A loja padrão não está configurada." };
-  payload = { ...payload, store_id: storeId };
+  const category = await resolveProductCategory(supabase, storeId, payload as Record<string, unknown>, "category_id" in payload || "category" in payload);
+  if (category.error) return { ok: false, error: category.error };
+  payload = { ...category.payload, store_id: storeId };
 
   const failure = await executeMutation(
     () => supabase.from("products").insert(payload),
@@ -85,13 +113,107 @@ export async function updateProductAction(id: unknown, input: unknown, storeSlug
     return invalidResult(error) ?? { ok: false, error: "Dados inválidos." };
   }
 
+  const category = await resolveProductCategory(
+    supabase,
+    storeId,
+    validated.patch as Record<string, unknown>,
+    "category_id" in validated.patch || "category" in validated.patch
+  );
+  if (category.error) return { ok: false, error: category.error };
+
   const failure = await executeMutation(
-    () => supabase.from("products").update(validated.patch).eq("id", validated.id).eq("store_id", storeId),
+    () => supabase.from("products").update(category.payload).eq("id", validated.id).eq("store_id", storeId),
     "Não foi possível atualizar o produto."
   );
   if (failure) return failure;
 
   revalidatePath("/admin/products");
+  return { ok: true };
+}
+
+export async function listProductCategoriesAction(storeSlug = "sertao"): Promise<
+  | { ok: true; categories: Array<ProductCategory & { product_count: number }> }
+  | { ok: false; error: string }
+> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId) return { ok: false, error: "Unidade não encontrada." };
+  const [{ data: categories, error }, { data: products, error: productsError }] = await Promise.all([
+    supabase.from("product_categories").select("id,name,sort_order").eq("store_id", storeId).order("sort_order").order("name"),
+    supabase.from("products").select("category_id").eq("store_id", storeId),
+  ]);
+  if (error || productsError) return { ok: false, error: "Não foi possível carregar as categorias." };
+  const counts = new Map<string, number>();
+  for (const product of products ?? []) {
+    if (product.category_id) counts.set(product.category_id, (counts.get(product.category_id) ?? 0) + 1);
+  }
+  return {
+    ok: true,
+    categories: ((categories ?? []) as ProductCategory[]).map((category) => ({
+      ...category,
+      product_count: counts.get(category.id) ?? 0,
+    })),
+  };
+}
+
+export async function createProductCategoryAction(
+  input: unknown,
+  storeSlug = "sertao"
+): Promise<AdminActionResult> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId || !input || typeof input !== "object") return { ok: false, error: "Nome de categoria inválido." };
+  const value = input as Record<string, unknown>;
+  const name = typeof value.name === "string" ? value.name.trim() : "";
+  const sortOrder = typeof value.sort_order === "number" && Number.isInteger(value.sort_order) ? value.sort_order : 0;
+  if (name.length < 1 || name.length > 80 || sortOrder < 0) return { ok: false, error: "Nome ou ordem inválidos." };
+  const { error } = await supabase.from("product_categories").insert({ store_id: storeId, name, sort_order: sortOrder });
+  if (error) return { ok: false, error: error.code === "23505" ? "Já existe uma categoria com esse nome." : "Não foi possível criar a categoria." };
+  revalidatePath(`/admin/${storeSlug}/products`);
+  return { ok: true };
+}
+
+export async function renameProductCategoryAction(
+  id: unknown,
+  name: unknown,
+  storeSlug = "sertao"
+): Promise<AdminActionResult> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  let categoryId: string;
+  try { categoryId = parseUuid(id, "Categoria"); } catch (error) { return invalidResult(error) ?? { ok: false, error: "Categoria inválida." }; }
+  if (typeof name !== "string" || name.trim().length < 1 || name.trim().length > 80) return { ok: false, error: "Nome de categoria inválido." };
+  const { error } = await supabase.rpc("rename_product_category", { p_store_id: storeId, p_category_id: categoryId, p_name: name.trim() });
+  if (error) return { ok: false, error: error.message.includes("Já existe") ? "Já existe uma categoria com esse nome." : "Não foi possível renomear a categoria." };
+  revalidatePath(`/admin/${storeSlug}/products`);
+  revalidatePath(`/admin/${storeSlug}/menu`);
+  return { ok: true };
+}
+
+export async function deleteProductCategoryAction(
+  id: unknown,
+  reassignTo: unknown,
+  storeSlug = "sertao"
+): Promise<AdminActionResult> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  let categoryId: string;
+  try { categoryId = parseUuid(id, "Categoria"); } catch (error) { return invalidResult(error) ?? { ok: false, error: "Categoria inválida." }; }
+  let destination: string | null = null;
+  if (reassignTo !== null && reassignTo !== undefined && reassignTo !== "") {
+    try { destination = parseUuid(reassignTo, "Categoria de destino"); } catch (error) { return invalidResult(error) ?? { ok: false, error: "Categoria de destino inválida." }; }
+  }
+  const { error } = await supabase.rpc("delete_product_category", { p_store_id: storeId, p_category_id: categoryId, p_reassign_to: destination });
+  if (error) return { ok: false, error: error.message.includes("possui produtos") ? "Transfira os produtos antes de excluir esta categoria." : "Não foi possível excluir a categoria." };
+  revalidatePath(`/admin/${storeSlug}/products`);
+  revalidatePath(`/admin/${storeSlug}/menu`);
+  return { ok: true };
+}
+
+export async function reorderProductCategoriesAction(ids: unknown, storeSlug = "sertao"): Promise<AdminActionResult> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!Array.isArray(ids) || ids.some((id) => typeof id !== "string")) return { ok: false, error: "Ordem inválida." };
+  try { ids.forEach((id) => parseUuid(id, "Categoria")); } catch (error) { return invalidResult(error) ?? { ok: false, error: "Categoria inválida." }; }
+  const { error } = await supabase.rpc("reorder_product_categories", { p_store_id: storeId, p_category_ids: ids });
+  if (error) return { ok: false, error: "Não foi possível salvar a ordem das categorias." };
+  revalidatePath(`/admin/${storeSlug}/products`);
+  revalidatePath(`/admin/${storeSlug}/menu`);
   return { ok: true };
 }
 
@@ -198,6 +320,46 @@ export async function updateStoreSettingsAction(input: unknown, storeSlug = "ser
   return { ok: true };
 }
 
+export async function updateStoreProfileAction(input: unknown, storeSlug = "sertao"): Promise<AdminActionResult> {
+  // Store profile and operating hours are committed together by the database RPC.
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  let payload;
+  try {
+    if (!input || typeof input !== "object") throw new AdminValidationError("Configuração inválida.");
+    const value = input as Record<string, unknown>;
+    // id, timezone and cover_image_url are read-only/form-state fields. The
+    // photo has its own protected endpoint and timezone is managed per unit.
+    payload = parseStoreProfileInput({
+      name: value.name,
+      short_description: value.short_description,
+      address_street: value.address_street,
+      address_number: value.address_number,
+      address_neighborhood: value.address_neighborhood,
+      address_city: value.address_city,
+      address_complement: value.address_complement,
+      address_reference: value.address_reference,
+      maps_url: value.maps_url,
+      whatsapp: value.whatsapp,
+      open_time: value.open_time,
+      close_time: value.close_time,
+      force_closed: value.force_closed,
+    });
+  } catch (error) {
+    return invalidResult(error) ?? { ok: false, error: "Configuração inválida." };
+  }
+  if (!storeId) return { ok: false, error: "Unidade não encontrada." };
+  try {
+    const { error } = await supabase.rpc("save_store_profile", { p_store_id: storeId, p_data: payload });
+    if (error) return { ok: false, error: "Não foi possível salvar as configurações da unidade." };
+  } catch {
+    return { ok: false, error: "Não foi possível salvar as configurações da unidade." };
+  }
+  revalidatePath(`/admin/${storeSlug}/store`);
+  revalidatePath(`/admin/${storeSlug}`);
+  revalidatePath(storeSlug === "sertao" ? "/" : `/${storeSlug}`);
+  return { ok: true };
+}
+
 export async function updateOrderStatusAction(id: unknown, status: unknown, storeSlug = "sertao"): Promise<AdminActionResult> {
   // await requireAdmin() compatibility marker; authorizeStore performs the effective check.
   const { supabase, storeId } = await authorizeStore(storeSlug);
@@ -224,11 +386,94 @@ export async function listStoresAction() {
   return error ? { ok: false as const, error: "Não foi possível listar as lojas." } : { ok: true as const, stores: data ?? [] };
 }
 
+export async function listAuthorizedStoresAction() {
+  const { supabase, userId } = await requireAdmin();
+  const { data: profile } = await supabase.from("profiles").select("role").eq("id", userId).maybeSingle();
+  if (profile?.role === "admin") {
+    const { data, error } = await supabase.from("stores").select("slug,name,is_active").eq("is_active", true).order("name");
+    return error ? { ok: false as const, error: "Não foi possível listar as unidades." } : { ok: true as const, stores: data ?? [] };
+  }
+  const { data: memberships, error: membershipError } = await supabase.from("store_memberships").select("store_id,stores(slug,name,is_active)").eq("profile_id", userId).in("role", ["owner", "admin", "manager"]);
+  if (membershipError) return { ok: false as const, error: "Não foi possível listar as unidades." };
+  type AuthorizedStore = { slug: string; name: string; is_active: boolean };
+  const stores = (memberships ?? []).flatMap((membership) => {
+    const relation = membership.stores as unknown as AuthorizedStore | AuthorizedStore[] | null;
+    return Array.isArray(relation) ? relation : relation ? [relation] : [];
+  }).filter((store): store is AuthorizedStore => store.is_active).sort((a, b) => a.name.localeCompare(b.name));
+  return { ok: true as const, stores };
+}
+
 export async function listCommercialConfigurationsAction(storeSlug: string) {
   const { supabase, storeId } = await authorizeStore(storeSlug);
   if (!storeId) return { ok: false as const, error: "Loja não encontrada." };
   const { data, error } = await supabase.from("commercial_configurations").select("id,slug,name,description,product_group,enabled,price_per_kg,custom_min_cents,custom_max_cents,extra_price_cents,show_weight_estimate,tier_mode,guidance_text,sort_order,selection_rules").eq("store_id", storeId).order("sort_order").order("name");
-  return error ? { ok: false as const, error: "Não foi possível listar as configurações." } : { ok: true as const, configurations: data ?? [] };
+  if (error) return { ok: false as const, error: "Não foi possível listar as configurações." };
+  if ((data ?? []).length > 0) return { ok: true as const, configurations: data ?? [] };
+
+  // Sertão ainda possui sua configuração comercial no modelo legado. Exibi-la
+  // como rascunho de compatibilidade evita que a tela sugira perda de dados;
+  // nada é gravado até que a administradora salve explicitamente uma regra.
+  const [{ data: legacy }, { data: legacyTiers }] = await Promise.all([
+    supabase.from("store_commercial_settings").select("price_per_kg,custom_enabled,custom_min_cents,custom_max_cents,extra_price_cents,show_weight_estimate,tier_mode,guidance_text").eq("store_id", storeId).maybeSingle(),
+    supabase.from("store_custom_tiers").select("threshold_cents,included_extras,linked_product_id").eq("store_id", storeId).order("threshold_cents"),
+  ]);
+  if (!legacy) return { ok: true as const, configurations: [] };
+  return {
+    ok: true as const,
+    configurations: [{
+      id: undefined,
+      slug: "legacy",
+      name: "Configuração atual",
+      description: "Regras comerciais existentes desta unidade.",
+      product_group: "acai",
+      enabled: legacy.custom_enabled === true,
+      price_per_kg: Number(legacy.price_per_kg ?? 0),
+      custom_min_cents: Number(legacy.custom_min_cents ?? 500),
+      custom_max_cents: legacy.custom_max_cents == null ? null : Number(legacy.custom_max_cents),
+      extra_price_cents: Number(legacy.extra_price_cents ?? 0),
+      show_weight_estimate: legacy.show_weight_estimate === true,
+      tier_mode: legacy.tier_mode === "automatic" ? "automatic" : "manual",
+      guidance_text: legacy.guidance_text ?? null,
+      sort_order: 0,
+      selection_rules: { max_flavors: 3 },
+      legacy_tiers: legacyTiers ?? [],
+    }],
+  };
+}
+
+export async function getCommercialSalesSettingsAction(storeSlug: string) {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId) return { ok: false as const, error: "Loja não encontrada." };
+  const { data, error } = await supabase.from("store_commercial_settings").select("custom_enabled").eq("store_id", storeId).maybeSingle();
+  if (error) return { ok: false as const, error: "Não foi possível carregar a disponibilidade das modalidades." };
+  return { ok: true as const, enabled: data?.custom_enabled === true };
+}
+
+export async function setCommercialSalesEnabledAction(storeSlug: string, enabled: unknown): Promise<AdminActionResult> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId || typeof enabled !== "boolean") return { ok: false, error: "Disponibilidade inválida." };
+  const failure = await executeMutation(
+    () => supabase.from("store_commercial_settings").update({ custom_enabled: enabled }).eq("store_id", storeId),
+    "Não foi possível atualizar a disponibilidade das modalidades."
+  );
+  if (failure) return failure;
+  revalidatePath(`/admin/${storeSlug}/commercial`);
+  revalidatePath(storeSlug === "sertao" ? "/" : `/${storeSlug}`);
+  revalidatePath(`/${storeSlug}/menu`);
+  return { ok: true };
+}
+
+export async function setCommercialConfigurationEnabledAction(storeSlug: string, configurationId: unknown, enabled: unknown): Promise<AdminActionResult> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId || typeof configurationId !== "string" || !/^[0-9a-f-]{36}$/i.test(configurationId) || typeof enabled !== "boolean") return { ok: false, error: "Modalidade inválida." };
+  const failure = await executeMutation(
+    () => supabase.from("commercial_configurations").update({ enabled }).eq("id", configurationId).eq("store_id", storeId),
+    "Não foi possível atualizar a modalidade."
+  );
+  if (failure) return failure;
+  revalidatePath(`/admin/${storeSlug}/commercial`);
+  revalidatePath(`/${storeSlug}/menu`);
+  return { ok: true };
 }
 
 export async function upsertCommercialConfigurationAction(storeSlug: string, input: unknown): Promise<AdminActionResult & { configurationId?: string }> {
@@ -291,6 +536,48 @@ export async function replaceCommercialSelectionGroupsAction(storeSlug: string, 
     }
   }
   return { ok: true };
+}
+
+export async function saveCommercialConfigurationAction(storeSlug: string, input: unknown): Promise<AdminActionResult & { configurationId?: string }> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId || !input || typeof input !== "object") return { ok: false, error: "Configuração inválida." };
+  const value = input as Record<string, unknown>;
+  const configuration = value.configuration;
+  const tiers = value.tiers;
+  const groups = value.groups;
+  if (!configuration || typeof configuration !== "object" || !Array.isArray(tiers) || !Array.isArray(groups)) return { ok: false, error: "Configuração inválida." };
+  const raw = configuration as Record<string, unknown>;
+  const id = raw.id == null || raw.id === "" ? null : raw.id;
+  if (id !== null && (typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id))) return { ok: false, error: "Configuração inválida." };
+  try {
+    const { data, error } = await supabase.rpc("save_commercial_configuration_atomic", {
+      p_store_id: storeId,
+      p_configuration: {
+        id,
+        slug: raw.slug,
+        name: raw.name,
+        description: raw.description ?? null,
+        product_group: raw.product_group,
+        enabled: raw.enabled === true,
+        price_per_kg: raw.price_per_kg,
+        custom_min_cents: raw.custom_min_cents,
+        custom_max_cents: raw.custom_max_cents ?? null,
+        extra_price_cents: raw.extra_price_cents,
+        show_weight_estimate: raw.show_weight_estimate === true,
+        tier_mode: raw.tier_mode,
+        guidance_text: raw.guidance_text ?? null,
+        sort_order: raw.sort_order ?? 0,
+        selection_rules: raw.selection_rules ?? {},
+      },
+      p_tiers: tiers,
+      p_groups: groups,
+    });
+    if (error || !data) return { ok: false, error: "Não foi possível salvar as regras de forma atômica." };
+    revalidatePath(`/admin/${storeSlug}/commercial`);
+    return { ok: true, configurationId: data as string };
+  } catch {
+    return { ok: false, error: "Não foi possível salvar as regras de forma atômica." };
+  }
 }
 
 export async function createStoreAction(input: unknown): Promise<AdminActionResult> {

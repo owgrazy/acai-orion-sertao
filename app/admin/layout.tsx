@@ -1,4 +1,5 @@
 import { requireAdmin, requireStoreAdmin } from "@/lib/auth/require-admin";
+import AdminShell from "@/components/AdminShell";
 
 export default async function AdminLayout({
   children,
@@ -11,5 +12,5 @@ export default async function AdminLayout({
   if (slug) await requireStoreAdmin(slug);
   else await requireAdmin();
 
-  return children;
+  return <AdminShell storeSlug={slug}>{children}</AdminShell>;
 }
