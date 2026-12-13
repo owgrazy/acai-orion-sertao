@@ -6,7 +6,8 @@ export const ORDER_STATUSES = [
 ] as const;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const MODES = new Set(["acai", "sorvete", "mix", "milkshake"]);
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{16,128}$/;
+const MODES = new Set(["acai", "sorvete", "mix", "milkshake", "custom"]);
 const PAYMENTS = new Set(["Pix", "Cartão", "Dinheiro"]);
 
 function text(value: unknown, label: string, max: number, required = true) {
@@ -34,7 +35,7 @@ export type SafeOrderInput = ReturnType<typeof parseSafeOrderInput>;
 export function parseSafeOrderInput(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new OrderValidationError("Pedido inválido.");
   const input = value as Record<string, unknown>;
-  const allowed = new Set(["customerName", "customerPhone", "fulfillment", "deliveryAreaId", "address", "payment", "changeFor", "items"]);
+  const allowed = new Set(["customerName", "customerPhone", "fulfillment", "deliveryAreaId", "address", "payment", "changeFor", "items", "idempotencyKey"]);
   if (Object.keys(input).some((key) => !allowed.has(key))) throw new OrderValidationError("O pedido contém campos não permitidos.");
 
   const fulfillment = input.fulfillment;
@@ -45,9 +46,18 @@ export function parseSafeOrderInput(value: unknown) {
   const items = input.items.map((raw) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new OrderValidationError("Item inválido.");
     const item = raw as Record<string, unknown>;
-    const itemAllowed = new Set(["mode", "sizeId", "acaiTypeId", "sorveteIds", "extrasIds", "readyProductId"]);
+    const itemAllowed = new Set(["mode", "sizeId", "acaiTypeId", "sorveteIds", "extrasIds", "readyProductId", "customValueCents", "customKind", "commercialConfigId"]);
     if (Object.keys(item).some((key) => !itemAllowed.has(key))) throw new OrderValidationError("Item contém campos não permitidos.");
     if (!MODES.has(String(item.mode))) throw new OrderValidationError("Tipo de item inválido.");
+    const customValueCents = item.mode === "custom" ? Number(item.customValueCents) : null;
+    if (item.mode === "custom" && (customValueCents === null || !Number.isInteger(customValueCents) || customValueCents <= 0 || customValueCents > 1000000)) {
+      throw new OrderValidationError("Valor personalizado inválido.");
+    }
+    const customKind = item.mode === "custom" && item.customKind != null ? String(item.customKind) : null;
+    if (item.mode === "custom" && customKind !== null && !/^[a-z0-9_-]{1,40}$/i.test(customKind)) {
+      throw new OrderValidationError("Modalidade personalizada inválida.");
+    }
+    const commercialConfigId = uuid(item.commercialConfigId, "Configuração comercial");
     return {
       mode: String(item.mode),
       size_id: uuid(item.sizeId, "Tamanho"),
@@ -55,8 +65,18 @@ export function parseSafeOrderInput(value: unknown) {
       sorvete_ids: uuidList(item.sorveteIds, "Sabor", 3),
       extras_ids: uuidList(item.extrasIds, "Adicional", 30),
       ready_product_id: uuid(item.readyProductId, "Produto"),
+      custom_value_cents: customValueCents,
+      custom_kind: customKind,
+      commercial_config_id: commercialConfigId,
     };
   });
+
+  const idempotencyKey = input.idempotencyKey == null
+    ? null
+    : text(input.idempotencyKey, "Chave de idempotência", 128);
+  if (idempotencyKey !== null && !IDEMPOTENCY_KEY.test(idempotencyKey)) {
+    throw new OrderValidationError("Chave de idempotência inválida.");
+  }
 
   return {
     customer_name: text(input.customerName, "Nome", 120) as string,
@@ -66,6 +86,7 @@ export function parseSafeOrderInput(value: unknown) {
     address: fulfillment === "delivery" ? text(input.address, "Endereço", 500) : null,
     payment: String(input.payment),
     change_for: input.payment === "Dinheiro" ? text(input.changeFor, "Troco", 40, false) : null,
+    idempotency_key: idempotencyKey,
     items,
   };
 }

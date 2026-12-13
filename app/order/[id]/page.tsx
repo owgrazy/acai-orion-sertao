@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams, usePathname } from "next/navigation";
 import AppHeader from "@/components/AppHeader";
 import { supabase } from "@/lib/supabaseClient";
 import { ui } from "@/lib/ui";
+import { getStoreSlugFromPathname, storePath } from "@/lib/store-client";
 
 type PublicOrderProgress = {
   id: string;
@@ -37,6 +38,7 @@ export default function OrderTrackingPage() {
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
   const router = useRouter();
+  const storeSlug = getStoreSlugFromPathname(usePathname());
   const id = params?.id;
   const code = searchParams.get("code") || "";
   const [loading, setLoading] = useState(Boolean(id && code));
@@ -49,7 +51,9 @@ export default function OrderTrackingPage() {
     let cancelled = false;
     async function load(firstLoad = false) {
       if (firstLoad) setLoading(true);
-      const { data, error } = await supabase.rpc("get_order_by_code", { p_id: id, p_code: code });
+      const { data, error } = await supabase.rpc("get_order_by_code", storeSlug === "sertao"
+        ? { p_id: id, p_code: code }
+        : { p_id: id, p_code: code, p_store_slug: storeSlug });
       if (cancelled) return;
       if (firstLoad) setLoading(false);
       if (error) {
@@ -71,7 +75,7 @@ export default function OrderTrackingPage() {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [id, code]);
+  }, [id, code, storeSlug]);
 
   return (
     <>
@@ -80,7 +84,7 @@ export default function OrderTrackingPage() {
         <section style={ui.pageNarrow}>
           <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
             <h1 style={ui.title}>Acompanhar pedido</h1>
-            <button onClick={() => router.push("/menu")} style={ui.buttonSecondary}>Menu</button>
+            <button onClick={() => router.push(storePath(storeSlug, "/menu"))} style={ui.buttonSecondary}>Menu</button>
           </header>
           {loading ? <section style={ui.section}>Carregando…</section> : null}
           {errorMessage ? <section style={ui.section}><p style={{ margin: 0, color: "#ff9d9d" }}>{errorMessage}</p></section> : null}

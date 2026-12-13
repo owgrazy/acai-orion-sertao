@@ -1,15 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import AppHeader from "@/components/AppHeader";
+import { usePathname } from "next/navigation";
+import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
-import { money } from "@/lib/cart";
+import { displayLabels, money } from "@/lib/cart";
 import { ui } from "@/lib/ui";
+import { getStoreSlugFromPathname } from "@/lib/store-client";
 import { updateOrderStatusAction } from "../actions";
 
 type OrderItem = {
   id: string;
-  mode: "acai" | "sorvete" | "mix" | "milkshake";
+  mode: "acai" | "sorvete" | "mix" | "milkshake" | "custom";
   createdAt: number;
   sizeId?: string;
   sizeLabel?: string;
@@ -17,9 +19,9 @@ type OrderItem = {
   acaiTypeId?: string;
   acaiTypeLabel?: string;
   sorveteIds?: string[];
-  sorveteLabels?: string[];
+  sorveteLabels?: unknown[];
   extrasIds?: string[];
-  extrasLabels?: string[];
+  extrasLabels?: unknown[];
   allowPaidExtras?: boolean;
   paidExtrasCount?: number;
   paidExtrasUnitPrice?: number;
@@ -46,6 +48,15 @@ type OrderRow = {
   status_updated_at: string;
   tracking_code: string;
   items: OrderItem[];
+};
+
+type RawOrder = Omit<OrderRow, "delivery_fee" | "items_total" | "total_final" | "tracking_code" | "order_code" | "items"> & {
+  delivery_fee?: number | string | null;
+  items_total?: number | string | null;
+  total_final?: number | string | null;
+  tracking_code?: string | null;
+  order_code?: string | null;
+  items?: unknown;
 };
 
 const STATUS_OPTIONS = [
@@ -91,37 +102,37 @@ function statusChipStyle(status: string): React.CSSProperties {
   const styles: Record<string, React.CSSProperties> = {
     novo: {
       background: "rgba(250, 204, 21, 0.15)",
-      color: "#fde68a",
+      color: "var(--warning)",
       border: "1px solid rgba(250,204,21,0.35)",
     },
     confirmado: {
       background: "rgba(59, 130, 246, 0.15)",
-      color: "#bfdbfe",
+      color: "var(--primary)",
       border: "1px solid rgba(59,130,246,0.35)",
     },
     preparando: {
       background: "rgba(168, 85, 247, 0.18)",
-      color: "#e9d5ff",
+      color: "var(--primary)",
       border: "1px solid rgba(168,85,247,0.35)",
     },
     pronto: {
       background: "rgba(34, 197, 94, 0.16)",
-      color: "#bbf7d0",
+      color: "var(--success)",
       border: "1px solid rgba(34,197,94,0.35)",
     },
     saiu_para_entrega: {
       background: "rgba(139, 92, 246, 0.18)",
-      color: "#ddd6fe",
+      color: "var(--primary)",
       border: "1px solid rgba(139,92,246,0.35)",
     },
     entregue: {
       background: "rgba(16, 185, 129, 0.16)",
-      color: "#a7f3d0",
+      color: "var(--success)",
       border: "1px solid rgba(16,185,129,0.35)",
     },
     cancelado: {
       background: "rgba(239, 68, 68, 0.16)",
-      color: "#fecaca",
+      color: "var(--danger)",
       border: "1px solid rgba(239,68,68,0.35)",
     },
   };
@@ -139,6 +150,7 @@ function statusChipStyle(status: string): React.CSSProperties {
 }
 
 function itemLabel(item: OrderItem) {
+  if (item.mode === "custom") return "Açaí personalizado";
   if (item.mode === "acai") return "Açaí";
   if (item.mode === "sorvete") return "Sorvete";
   if (item.mode === "mix") return "Açaí + Sorvete";
@@ -165,12 +177,13 @@ function itemTotalValue(it: OrderItem) {
   return itemBaseValue(it) + itemExtrasPaidValue(it);
 }
 
-function csvEscape(v: any) {
+function csvEscape(v: unknown) {
   const s = String(v ?? "");
   return `"${s.replace(/"/g, '""')}"`;
 }
 
 export default function AdminOrdersPage() {
+  const storeSlug = getStoreSlugFromPathname(usePathname());
   const today = useMemo(() => new Date(), []);
   const sevenDaysAgo = useMemo(() => {
     const d = new Date();
@@ -187,7 +200,7 @@ export default function AdminOrdersPage() {
   const [to, setTo] = useState<string>(isoDate(today));
 
   const [savingId, setSavingId] = useState("");
-  const [soundEnabled, setSoundEnabled] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(() => typeof window !== "undefined" && localStorage.getItem("admin_orders_sound_enabled") === "true");
   const [lastSyncAt, setLastSyncAt] = useState<Date | null>(null);
 
   const firstLoadDoneRef = useRef(false);
@@ -196,19 +209,14 @@ export default function AdminOrdersPage() {
   const alarmIntervalRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const saved = localStorage.getItem("admin_orders_sound_enabled");
-    if (saved === "true") {
-      setSoundEnabled(true);
-    }
-  }, []);
-
-  useEffect(() => {
     localStorage.setItem("admin_orders_sound_enabled", String(soundEnabled));
   }, [soundEnabled]);
 
   async function ensureAudioReady() {
     if (!audioCtxRef.current) {
-      audioCtxRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const AudioContextCtor = window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioContextCtor) return;
+      audioCtxRef.current = new AudioContextCtor();
     }
 
     if (audioCtxRef.current.state === "suspended") {
@@ -309,9 +317,11 @@ export default function AdminOrdersPage() {
     const fromDt = startOfDayLocal(from);
     const toDt = endOfDayLocal(to);
 
+    const { data: store } = await supabase.from("stores").select("id").eq("slug", storeSlug).single();
     const { data, error } = await supabase
       .from("orders")
       .select("*")
+      .eq("store_id", store?.id ?? "")
       .gte("created_at", fromDt.toISOString())
       .lte("created_at", toDt.toISOString())
       .order("created_at", { ascending: false });
@@ -323,14 +333,14 @@ export default function AdminOrdersPage() {
       return;
     }
 
-    const list = ((data || []) as any[]).map((o) => ({
+    const list = ((data || []) as RawOrder[]).map((o) => ({
       ...o,
       delivery_fee: Number(o.delivery_fee || 0),
       items_total: Number(o.items_total || 0),
       total_final: Number(o.total_final || 0),
       tracking_code: o.tracking_code || "",
       order_code: o.order_code || null,
-      items: Array.isArray(o.items) ? o.items : [],
+      items: Array.isArray(o.items) ? o.items as OrderItem[] : [],
     }));
 
     const nextIds = new Set(list.map((o) => o.id));
@@ -363,11 +373,12 @@ export default function AdminOrdersPage() {
   }
 
   useEffect(() => {
-    load(true);
+    const timer = window.setTimeout(() => { void load(true); }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
-    const interval = setInterval(() => {
+      const interval = setInterval(() => {
       load(false);
     }, 10000);
 
@@ -380,7 +391,7 @@ export default function AdminOrdersPage() {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "orders" },
-        async (payload) => {
+        async (payload: { eventType: string }) => {
           if (payload.eventType === "INSERT") {
             await playLoudTring();
           }
@@ -424,12 +435,12 @@ export default function AdminOrdersPage() {
   async function updateStatus(orderId: string, newStatus: string) {
     setSavingId(orderId);
 
-    const result = await updateOrderStatusAction(orderId, newStatus);
+    const result = await updateOrderStatusAction(orderId, newStatus, storeSlug);
 
     setSavingId("");
 
     if (!result.ok) {
-      alert(result.error);
+      setErr(result.error);
       return;
     }
 
@@ -449,11 +460,11 @@ export default function AdminOrdersPage() {
   }
 
   function notifyWhatsApp(o: OrderRow) {
-    const link = `${window.location.origin}/order/${o.id}?code=${o.tracking_code}`;
+    const link = `${window.location.origin}/p/${o.tracking_code}`;
     const phone = String(o.customer_phone || "").replace(/\D/g, "");
 
     if (!phone || phone.length < 10) {
-      alert("Telefone do pedido inválido.");
+      setErr("Telefone do pedido inválido.");
       return;
     }
 
@@ -556,8 +567,8 @@ export default function AdminOrdersPage() {
                 }
                 ${it.sizeLabel ? `<div><b>Tamanho:</b> ${it.sizeLabel}</div>` : ""}
                 ${(it.mode === "acai" || it.mode === "mix") ? `<div><b>Açaí:</b> ${it.acaiTypeLabel || "-"}</div>` : ""}
-                ${(it.mode === "sorvete" || it.mode === "mix") ? `<div><b>Sorvetes:</b> ${(it.sorveteLabels || []).join(", ") || "-"}</div>` : ""}
-                ${it.mode !== "milkshake" ? `<div><b>Adicionais:</b> ${(it.extrasLabels || []).join(", ") || "-"}</div>` : ""}
+                ${(it.mode === "sorvete" || it.mode === "mix") ? `<div><b>Sorvetes:</b> ${displayLabels(it.sorveteLabels) || "-"}</div>` : ""}
+                ${it.mode !== "milkshake" ? `<div><b>Adicionais:</b> ${displayLabels(it.extrasLabels) || "-"}</div>` : ""}
                 ${extrasPaid ? `<div><b>Extras pagos:</b> ${money(extrasPaid)}</div>` : ""}
                 <div><b>Subtotal:</b> ${money(subtotal)}</div>
               </div>
@@ -610,21 +621,19 @@ export default function AdminOrdersPage() {
 
   return (
     <>
-      <AppHeader />
-
       <main style={ui.appBg}>
         <section style={ui.page}>
           <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
             <h1 style={ui.title}>Admin: Pedidos</h1>
-            <a href="/admin" style={{ color: "#e9dcff", textDecoration: "underline", fontSize: 14 }}>
+            <Link href="/admin" style={{ color: "var(--primary)", textDecoration: "underline", fontSize: 14 }}>
               Voltar
-            </a>
+            </Link>
           </header>
 
-          {err ? <p style={{ color: "#ff9d9d", marginTop: 10 }}>Erro: {err}</p> : null}
+          {err ? <p className="feedback feedback--error" role="alert">Erro: {err}</p> : null}
 
           <section style={ui.section}>
-            <b style={{ color: "#fff" }}>Filtros</b>
+            <b style={{ color: "var(--text)" }}>Filtros</b>
 
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
               <button onClick={() => setQuick("today")} style={ui.buttonSecondary}>Hoje</button>
@@ -636,12 +645,12 @@ export default function AdminOrdersPage() {
             </div>
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto auto", gap: 10, marginTop: 12 }}>
-              <label style={{ display: "grid", gap: 6, color: "#f2eaff" }}>
+              <label className="field">
                 De
                 <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} style={ui.input} />
               </label>
 
-              <label style={{ display: "grid", gap: 6, color: "#f2eaff" }}>
+              <label className="field">
                 Até
                 <input type="date" value={to} onChange={(e) => setTo(e.target.value)} style={ui.input} />
               </label>
@@ -655,7 +664,7 @@ export default function AdminOrdersPage() {
               </button>
             </div>
 
-            <p style={{ marginTop: 10, color: "#dcccff", fontSize: 12 }}>
+            <p className="field-hint" style={{ marginTop: 10 }}>
               Atualização automática em tempo real + checagem a cada 10 segundos.
               {lastSyncAt ? ` Última sincronização: ${fmtDateTimeBR(lastSyncAt.toISOString())}` : ""}
               {soundEnabled && hasPendingNewOrder ? " • Alarme ativo enquanto houver pedido novo." : ""}
@@ -671,20 +680,20 @@ export default function AdminOrdersPage() {
 
           <section style={ui.section}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-              <b style={{ color: "#fff" }}>Distribuição</b>
-              <div style={{ color: "#ddd0f6", fontSize: 13 }}>
+              <b style={{ color: "var(--text)" }}>Distribuição</b>
+              <div style={{ color: "var(--text-secondary)", fontSize: 13 }}>
                 Entrega: <b>{totals.deliveryCount}</b> • Retirada: <b>{totals.pickupCount}</b>
               </div>
             </div>
           </section>
 
           <section style={ui.section}>
-            <b style={{ color: "#fff" }}>Lista de pedidos</b>
+            <b style={{ color: "var(--text)" }}>Lista de pedidos</b>
 
             {loading ? (
-              <p style={{ color: "#ece1ff", marginTop: 12 }}>Carregando…</p>
+              <p className="field-hint" style={{ marginTop: 12 }}>Carregando…</p>
             ) : orders.length === 0 ? (
-              <p style={{ color: "#ece1ff", marginTop: 12 }}>Nenhum pedido nesse período.</p>
+              <p className="empty-state" style={{ marginTop: 12 }}>Nenhum pedido nesse período.</p>
             ) : (
               <div style={{ display: "grid", gap: 12, marginTop: 14 }}>
                 {orders.map((o) => (
@@ -696,35 +705,35 @@ export default function AdminOrdersPage() {
                       border:
                         o.status === "novo"
                           ? "1px solid rgba(250,204,21,0.55)"
-                          : (ui.card as any).border,
+                          : ui.card.border,
                       boxShadow:
                         o.status === "novo"
                           ? "0 0 0 1px rgba(250,204,21,0.18), 0 12px 28px rgba(250,204,21,0.12)"
-                          : (ui.card as any).boxShadow,
+                          : ui.card.boxShadow,
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
                       <div>
-                        <div style={{ color: "#fff", fontWeight: 900, fontSize: 18 }}>
+                        <div style={{ color: "var(--text)", fontWeight: 900, fontSize: 18 }}>
                           {o.order_code || "-"}
                         </div>
-                        <div style={{ color: "#dcccff", fontSize: 13, marginTop: 4 }}>
+                        <div style={{ color: "var(--text-secondary)", fontSize: 13, marginTop: 4 }}>
                           {fmtDateTimeBR(o.created_at)}
                         </div>
-                        <div style={{ color: "#ece1ff", marginTop: 8 }}>
+                        <div style={{ color: "var(--text-secondary)", marginTop: 8 }}>
                           <b>{o.customer_name}</b> • {o.customer_phone}
                         </div>
                       </div>
 
                       <div style={{ textAlign: "right" }}>
                         <div style={statusChipStyle(o.status)}>{statusLabel(o.status)}</div>
-                        <div style={{ marginTop: 8, color: "#f3e8ff", fontWeight: 700 }}>
+                        <div style={{ marginTop: 8, color: "var(--text)", fontWeight: 700 }}>
                           {money(o.total_final || 0)}
                         </div>
                       </div>
                     </div>
 
-                    <div style={{ marginTop: 12, color: "#ece1ff", lineHeight: 1.7 }}>
+                    <div style={{ marginTop: 12, color: "var(--text-secondary)", lineHeight: 1.7 }}>
                       <div><b>Recebimento:</b> {o.fulfillment === "delivery" ? `Entrega (${o.bairro_name || "-"})` : "Retirada"}</div>
                       <div><b>Pagamento:</b> {o.payment}</div>
                       <div><b>Itens:</b> {money(o.items_total || 0)} • <b>Taxa:</b> {money(o.delivery_fee || 0)}</div>
@@ -788,7 +797,7 @@ export default function AdminOrdersPage() {
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: 14 }}>
-                  <b style={{ color: "#fff" }}>Pedido {selected.order_code || selected.id}</b>
+                  <b style={{ color: "var(--text)" }}>Pedido {selected.order_code || selected.id}</b>
                   <div style={{ display: "flex", gap: 8 }}>
                     <button onClick={() => printSelectedOrder(selected)} style={ui.buttonSecondary}>
                       Imprimir
@@ -797,7 +806,7 @@ export default function AdminOrdersPage() {
                   </div>
                 </div>
 
-                <div style={{ padding: 14, color: "#ece1ff", lineHeight: 1.6 }}>
+                <div style={{ padding: 14, color: "var(--text-secondary)", lineHeight: 1.6 }}>
                   <div><b>Status:</b> {statusLabel(selected.status)} ({fmtDateTimeBR(selected.status_updated_at)})</div>
                   <div><b>Cliente:</b> {selected.customer_name} • {selected.customer_phone}</div>
                   <div><b>Tipo:</b> {selected.fulfillment === "delivery" ? `Entrega (${selected.bairro_name || "-"})` : "Retirada"}</div>
@@ -805,14 +814,14 @@ export default function AdminOrdersPage() {
                   <div><b>Pagamento:</b> {selected.payment}{selected.payment === "Dinheiro" && selected.change_for ? ` • Troco: ${selected.change_for}` : ""}</div>
 
                   <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
-                    <b style={{ color: "#fff" }}>Valores</b>
+                    <b style={{ color: "var(--text)" }}>Valores</b>
                     <div style={{ marginTop: 8 }}>Itens: {money(selected.items_total || 0)}</div>
                     <div>Taxa: {money(selected.delivery_fee || 0)}</div>
                     <div><b>Total:</b> {money(selected.total_final || 0)}</div>
                   </div>
 
                   <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
-                    <b style={{ color: "#fff" }}>Itens do pedido</b>
+                    <b style={{ color: "var(--text)" }}>Itens do pedido</b>
 
                     {selected.items?.length ? (
                       <div style={{ display: "grid", gap: 10, marginTop: 10 }}>
@@ -822,11 +831,11 @@ export default function AdminOrdersPage() {
 
                           return (
                             <div key={it.id || idx} style={ui.card}>
-                              <div style={{ fontWeight: 800, color: "#fff" }}>
+                              <div style={{ fontWeight: 800, color: "var(--text)" }}>
                                 {idx + 1}) {itemLabel(it)}
                               </div>
 
-                              <div style={{ marginTop: 8, lineHeight: 1.6, fontSize: 14, color: "#ece1ff" }}>
+                              <div style={{ marginTop: 8, lineHeight: 1.6, fontSize: 14, color: "var(--text-secondary)" }}>
                                 {it.mode === "milkshake" ? (
                                   <>
                                     <div>
@@ -840,9 +849,9 @@ export default function AdminOrdersPage() {
                                     {it.sizeLabel ? <div><b>Tamanho:</b> {it.sizeLabel}</div> : null}
                                     {(it.mode === "acai" || it.mode === "mix") ? <div><b>Açaí:</b> {it.acaiTypeLabel || "-"}</div> : null}
                                     {(it.mode === "sorvete" || it.mode === "mix") ? (
-                                      <div><b>Sorvetes:</b> {it.sorveteLabels?.length ? it.sorveteLabels.join(", ") : "-"}</div>
+                                      <div><b>Sorvetes:</b> {displayLabels(it.sorveteLabels) || "-"}</div>
                                     ) : null}
-                                    <div><b>Adicionais:</b> {it.extrasLabels?.length ? it.extrasLabels.join(", ") : "-"}</div>
+                                    <div><b>Adicionais:</b> {displayLabels(it.extrasLabels) || "-"}</div>
                                     {extrasPaid ? <div><b>Extras pagos:</b> {money(extrasPaid)}</div> : null}
                                   </>
                                 )}
@@ -861,10 +870,10 @@ export default function AdminOrdersPage() {
                   </div>
 
                   <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
-                    <b style={{ color: "#fff" }}>Link do cliente</b>
-                    <div style={{ color: "#dcccff", fontSize: 13, marginTop: 8 }}>
+                    <b style={{ color: "var(--text)" }}>Link do cliente</b>
+                    <div style={{ color: "var(--text-secondary)", fontSize: 13, marginTop: 8 }}>
                       {typeof window !== "undefined"
-                        ? `${window.location.origin}/order/${selected.id}?code=${selected.tracking_code}`
+                        ? `${window.location.origin}/p/${selected.tracking_code}`
                         : ""}
                     </div>
                   </div>
@@ -881,8 +890,8 @@ export default function AdminOrdersPage() {
 function Card({ title, value }: { title: string; value: string }) {
   return (
     <div style={ui.card}>
-      <div style={{ color: "#dcccff", fontSize: 13 }}>{title}</div>
-      <div style={{ fontSize: 20, fontWeight: 900, marginTop: 6, color: "#fff" }}>{value}</div>
+      <div style={{ color: "var(--text-secondary)", fontSize: 13 }}>{title}</div>
+      <div style={{ fontSize: 20, fontWeight: 900, marginTop: 6, color: "var(--text)" }}>{value}</div>
     </div>
   );
 }

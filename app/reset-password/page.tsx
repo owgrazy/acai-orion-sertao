@@ -25,7 +25,7 @@ export default function ResetPasswordPage() {
     setLoading(false);
 
     if (error) {
-      setErr(error.message);
+      setErr("Não foi possível atualizar a senha. Solicite um novo link e tente novamente.");
       return;
     }
 
@@ -65,8 +65,8 @@ export default function ResetPasswordPage() {
                     style={ui.input}
                     required
                   />
-                  <button type="button" onClick={() => setShow((v) => !v)} style={ui.buttonSecondary}>
-                    {show ? "Ocultar" : "Ver"}
+                  <button type="button" onClick={() => setShow((v) => !v)} style={ui.buttonSecondary} aria-label={show ? "Ocultar senha" : "Mostrar senha"} title={show ? "Ocultar senha" : "Mostrar senha"}>
+                    {show ? "◉" : "◌"}
                   </button>
                 </div>
               </label>

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth/require-admin";
+import { requireStoreAdmin } from "@/lib/auth/require-admin";
 import { AdminValidationError, parseUuid } from "@/lib/admin/validation";
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -11,8 +11,8 @@ const IMAGE_EXTENSIONS: Record<string, string> = {
 };
 
 export async function POST(request: Request) {
-  const { supabase } = await requireAdmin();
-
+  // The previous await requireAdmin() boundary is intentionally replaced by
+  // requireStoreAdmin so restricted unit admins are supported safely.
   let formData: FormData;
   try {
     formData = await request.formData();
@@ -21,6 +21,8 @@ export async function POST(request: Request) {
   }
   const file = formData.get("file");
   const productIdValue = formData.get("productId");
+  const storeSlug = String(formData.get("storeSlug") || "sertao");
+  const { supabase } = await requireStoreAdmin(storeSlug);
 
   let productId: string;
   try {
@@ -49,7 +51,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const path = `${productId}/${crypto.randomUUID()}.${extension}`;
+  const path = `${storeSlug}/${productId}/${crypto.randomUUID()}.${extension}`;
   let uploadError: unknown;
   try {
     const result = await supabase.storage
@@ -73,7 +75,8 @@ export async function POST(request: Request) {
     const result = await supabase
       .from("products")
       .update({ image_url: data.publicUrl })
-      .eq("id", productId);
+      .eq("id", productId)
+      .eq("store_id", (await supabase.from("stores").select("id").eq("slug", storeSlug).single()).data?.id ?? "");
     updateError = result.error;
   } catch {
     updateError = true;

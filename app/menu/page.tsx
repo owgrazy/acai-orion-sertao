@@ -1,13 +1,18 @@
 "use client";
+/* eslint-disable react-hooks/set-state-in-effect */
 import { makeId } from "@/lib/id";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { usePathname } from "next/navigation";
 import AppHeader from "@/components/AppHeader";
 import RadioPill from "@/components/ui/RadioPill";
 import CheckPill from "@/components/ui/CheckPill";
 import { supabase } from "@/lib/supabaseClient";
-import { addToCart, CartItem, getCart, itemTotalValue, money } from "@/lib/cart";
-import { isStoreOpen } from "@/lib/store";
+import { addToCart, CART_UPDATED_EVENT_NAME, CartItem, getCart, itemTotalValue, mergeGuestCartIntoAccount, money, setCartIdentity } from "@/lib/cart";
 import { ui } from "@/lib/ui";
+import { getStoreSlugFromPathname, storePath } from "@/lib/store-client";
+import { estimateWeightGrams, nextCommercialSuggestion, selectCommercialTier } from "@/lib/commercial";
+import { parseBrazilianCents } from "@/lib/money";
+import { Toast } from "@/components/ui/Toast";
 
 type ProductType =
   | "size"
@@ -26,7 +31,8 @@ type Mode =
   | "milkshake"
   | "bebida"
   | "outro"
-  | "combo";
+  | "combo"
+  | "custom";
 
 type Product = {
   id: string;
@@ -42,9 +48,25 @@ type Product = {
   sort_order: number;
 };
 
-const EXTRA_PRICE = 2;
+type CommercialConfig = {
+  id?: string;
+  name?: string;
+  product_group?: string;
+  enabled?: boolean;
+  price_per_kg: number;
+  custom_enabled?: boolean;
+  custom_min_cents: number;
+  custom_max_cents: number | null;
+  extra_price_cents: number;
+  show_weight_estimate: boolean;
+  guidance_text: string | null;
+  selection_rules?: Record<string, unknown>;
+  tiers: { threshold_cents: number; included_extras: number }[];
+};
 
 export default function MenuPage() {
+  const pathname = usePathname();
+  const storeSlug = getStoreSlugFromPathname(pathname);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
 
@@ -58,6 +80,11 @@ export default function MenuPage() {
   const [outros, setOutros] = useState<Product[]>([]);
   const [combos, setCombos] = useState<Product[]>([]);
   const [extras, setExtras] = useState<Product[]>([]);
+  const [commercial, setCommercial] = useState<CommercialConfig | null>(null);
+  const [commercialConfigs, setCommercialConfigs] = useState<CommercialConfig[]>([]);
+  const [customKind, setCustomKind] = useState<"acai" | "sorvete" | "mix">("acai");
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customValue, setCustomValue] = useState("");
 
   const [sizeId, setSizeId] = useState("");
   const [acaiTypeId, setAcaiTypeId] = useState("");
@@ -72,7 +99,8 @@ export default function MenuPage() {
 
   const [cartCount, setCartCount] = useState(0);
   const [cartTotal, setCartTotal] = useState(0);
-  const [storeOpen, setStoreOpen] = useState(true);
+  const [cartReady, setCartReady] = useState(false);
+  const [notice, setNotice] = useState("");
 
   const [milkshakeQty, setMilkshakeQty] = useState<Record<string, number>>({});
   const [bebidaQty, setBebidaQty] = useState<Record<string, number>>({});
@@ -81,40 +109,55 @@ export default function MenuPage() {
 
   const selectedSize = useMemo(() => sizes.find((s) => s.id === sizeId), [sizes, sizeId]);
   const extrasLimit = selectedSize?.extras_limit ?? 0;
+  const flavorProductGroup = customOpen ? customKind : mode === "mix" ? "mix" : "sorvete";
+  const sorveteMaxChoices = Number((commercialConfigs.find((item) => item.product_group === flavorProductGroup)?.selection_rules?.max_flavors) ?? 3);
+
+  const refreshFloatingCart = useCallback(() => {
+    const items = getCart(storeSlug);
+    setCartCount(items.length);
+    setCartTotal(items.reduce((acc, item) => acc + itemTotalValue(item), 0));
+  }, [storeSlug]);
 
   useEffect(() => {
-    refreshFloatingCart();
-
+    let cancelled = false;
+    const syncIdentity = async (knownUserId?: string | null) => {
+      const userId = knownUserId === undefined ? (await supabase.auth.getUser()).data.user?.id ?? null : knownUserId;
+      if (cancelled) return;
+      if (userId) mergeGuestCartIntoAccount(storeSlug, userId);
+      else setCartIdentity(null);
+      refreshFloatingCart();
+      setCartReady(true);
+    };
+    const timer = window.setTimeout(() => void syncIdentity(), 0);
     const onFocus = () => refreshFloatingCart();
     const onStorage = () => refreshFloatingCart();
+    const onCartUpdated = () => refreshFloatingCart();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event: string, session: { user: { id: string } } | null) => {
+      window.setTimeout(() => void syncIdentity(session?.user?.id ?? null), 0);
+    });
 
     window.addEventListener("focus", onFocus);
     window.addEventListener("storage", onStorage);
+    window.addEventListener(CART_UPDATED_EVENT_NAME, onCartUpdated);
 
     return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("storage", onStorage);
+      window.removeEventListener(CART_UPDATED_EVENT_NAME, onCartUpdated);
+      subscription.unsubscribe();
     };
-  }, []);
-
-  function refreshFloatingCart() {
-    const items = getCart();
-    setCartCount(items.length);
-    setCartTotal(items.reduce((acc, item) => acc + itemTotalValue(item), 0));
-  }
+  }, [refreshFloatingCart, storeSlug]);
 
   useEffect(() => {
     (async () => {
       setLoading(true);
       setErr("");
 
-      const { data, error } = await supabase
-        .from("products")
-        .select("*")
-        .eq("is_available", true)
-        .order("type", { ascending: true })
-        .order("sort_order", { ascending: true })
-        .order("name", { ascending: true });
+      const { data, error } = await supabase.rpc("get_store_catalog", { p_slug: storeSlug });
+      const { data: commercialData } = await supabase.rpc("get_store_commercial_config", { p_slug: storeSlug });
+      const { data: genericCommercialData } = await supabase.rpc("get_store_commercial_configurations", { p_slug: storeSlug });
 
       setLoading(false);
 
@@ -124,6 +167,10 @@ export default function MenuPage() {
       }
 
       const all = (data || []) as Product[];
+      const config = (Array.isArray(commercialData) ? commercialData[0] : commercialData) as CommercialConfig | null;
+      if (config) setCommercial(config);
+      const genericConfigs = (genericCommercialData || []) as CommercialConfig[];
+      setCommercialConfigs(genericConfigs);
 
       setSizes(all.filter((p) => p.type === "size"));
       setAcaiTypes(all.filter((p) => p.type === "acai_type"));
@@ -134,9 +181,10 @@ export default function MenuPage() {
       setCombos(all.filter((p) => p.type === "combo"));
       setExtras(all.filter((p) => p.type === "extra"));
     })();
-  }, []);
+  }, [storeSlug]);
 
   useEffect(() => {
+    setCustomOpen(false);
     setAcaiTypeId("");
     setSorveteSelected([]);
     setExtrasSelected([]);
@@ -173,8 +221,8 @@ export default function MenuPage() {
         return prev.filter((x) => x !== id);
       }
 
-      if (prev.length >= 3) {
-        alert("Você pode escolher até 3 sabores de sorvete.");
+      if (prev.length >= sorveteMaxChoices) {
+        setNotice(`Você pode escolher até ${sorveteMaxChoices} sabores de sorvete.`);
         return prev;
       }
 
@@ -204,7 +252,7 @@ export default function MenuPage() {
   }
 
   function toggleExtra(id: string) {
-    if (!sizeId) return;
+    if (!sizeId && !customOpen) return;
 
     const has = extrasSelected.includes(id);
     if (has) {
@@ -212,7 +260,8 @@ export default function MenuPage() {
       return;
     }
 
-    if (!allowPaidExtras && extrasSelected.length >= extrasLimit) {
+    const includedLimit = customOpen ? customIncluded : extrasLimit;
+    if (!allowPaidExtras && extrasSelected.length >= includedLimit) {
       requestPaidExtras(id);
       return;
     }
@@ -234,11 +283,17 @@ export default function MenuPage() {
     });
   }
 
-  const toppings = extras.filter((e) => e.category === "toppings");
-  const cremes = extras.filter((e) => e.category === "cremes");
-  const coberturas = extras.filter((e) => e.category === "coberturas");
-  const caldas = extras.filter((e) => e.category === "caldas");
-  const frutas = extras.filter((e) => e.category === "frutas");
+  const extraGroups = useMemo(() => {
+    const groups = new Map<string, Product[]>();
+    for (const extra of extras) {
+      const label = extra.category?.trim() || "Outros adicionais";
+      const key = label.toLocaleLowerCase("pt-BR");
+      const current = groups.get(key) || [];
+      current.push(extra);
+      groups.set(key, current);
+    }
+    return Array.from(groups.values());
+  }, [extras]);
 
   const paidExtrasCount = useMemo(() => {
     if (!sizeId) return 0;
@@ -246,7 +301,25 @@ export default function MenuPage() {
     return allowPaidExtras ? Math.max(0, over) : 0;
   }, [allowPaidExtras, extrasSelected.length, extrasLimit, sizeId]);
 
-  const paidExtrasValue = paidExtrasCount * EXTRA_PRICE;
+  const extraPrice = commercial ? Number(commercial.extra_price_cents) / 100 : 2;
+  const paidExtrasValue = paidExtrasCount * extraPrice;
+
+  const selectedGeneric = commercialConfigs.find((item) => item.product_group === customKind) ?? commercialConfigs[0];
+  const activeCommercial = selectedGeneric ?? commercial;
+  const customCents = parseBrazilianCents(customValue) ?? 0;
+  const customValueValid = Boolean(activeCommercial && customCents > 0 && customCents >= activeCommercial.custom_min_cents && (activeCommercial.custom_max_cents == null || customCents <= activeCommercial.custom_max_cents));
+  const customTier = customValueValid && activeCommercial ? selectCommercialTier(customCents, activeCommercial.tiers) : null;
+  const customIncluded = customTier?.included_extras ?? 0;
+  const customWeight = customValueValid && activeCommercial?.price_per_kg ? estimateWeightGrams(customCents, activeCommercial.price_per_kg) : 0;
+  const customPaidExtras = customValueValid ? Math.max(extrasSelected.length - customIncluded, 0) : 0;
+  const customSuggestion = customValueValid && activeCommercial ? nextCommercialSuggestion(customCents, activeCommercial.tiers) : null;
+  const customValueError = customValue.trim() && activeCommercial
+    ? customCents < activeCommercial.custom_min_cents
+      ? `Escolha um valor a partir de ${money(activeCommercial.custom_min_cents / 100)}.`
+      : activeCommercial.custom_max_cents != null && customCents > activeCommercial.custom_max_cents
+        ? `O valor máximo por recipiente é ${money(activeCommercial.custom_max_cents / 100)}.`
+        : null
+    : null;
 
   function addReadyProductMultiple(
     list: Product[],
@@ -256,7 +329,7 @@ export default function MenuPage() {
     const selectedItems = list.filter((p) => (qtyMap[p.id] || 0) > 0);
 
     if (!selectedItems.length) {
-      alert("Selecione pelo menos 1 item.");
+      setNotice("Selecione pelo menos 1 item.");
       return false;
     }
 
@@ -275,16 +348,30 @@ export default function MenuPage() {
           createdAt: Date.now(),
         };
 
-        addToCart(item);
+        addToCart(item, storeSlug);
       }
     }
 
     refreshFloatingCart();
-    alert("Adicionado ao carrinho");
+    setNotice("Adicionado ao carrinho.");
     return true;
   }
 
   function handleAddToCart() {
+    if (!cartReady) {
+      setNotice("Carregando seu carrinho. Tente novamente em instantes.");
+      return;
+    }
+    if (customOpen) {
+      if (!activeCommercial || ("custom_enabled" in activeCommercial ? !activeCommercial.custom_enabled : !activeCommercial.enabled) || !customValueValid || !customTier || ((customKind === "sorvete" || customKind === "mix") && (sorveteSelected.length < 1 || sorveteSelected.length > sorveteMaxChoices)) || ((customKind === "acai" || customKind === "mix") && !acaiTypeId)) {
+        setNotice(customValueError || "Informe um valor válido dentro das faixas configuradas.");
+        return;
+      }
+      addToCart({ id: makeId(), mode: "custom", customKind, commercialConfigId: activeCommercial.id, customValueCents: customCents, acaiTypeId: (customKind === "acai" || customKind === "mix") ? acaiTypeId : undefined, acaiTypeLabel: (customKind === "acai" || customKind === "mix") ? acaiTypes.find((item) => item.id === acaiTypeId)?.name : undefined, sorveteIds: (customKind === "sorvete" || customKind === "mix") ? sorveteSelected : [], sorveteLabels: (customKind === "sorvete" || customKind === "mix") ? sorveteSelected.map((id) => sorveteFlavors.find((item) => item.id === id)?.name).filter(Boolean) as string[] : [], extrasIds: extrasSelected, extrasLabels: extrasSelected.map((id) => extras.find((item) => item.id === id)?.name).filter(Boolean) as string[], includedExtrasCount: customIncluded, paidExtrasCount: customPaidExtras, paidExtrasUnitPrice: Number(activeCommercial.extra_price_cents ?? 0) / 100, estimatedWeightGrams: activeCommercial.show_weight_estimate ? customWeight : undefined, createdAt: Date.now() }, storeSlug);
+      refreshFloatingCart();
+      setNotice(`${customKind === "mix" ? "Açaí + sorvete" : customKind === "sorvete" ? "Sorvete" : "Açaí"} personalizado adicionado ao carrinho.`);
+      return;
+    }
     if (mode === "milkshake") {
       addReadyProductMultiple(milkshakes, milkshakeQty, "milkshake");
       return;
@@ -306,17 +393,17 @@ export default function MenuPage() {
     }
 
     if (!sizeId) {
-      alert("Escolha o tamanho.");
+      setNotice("Escolha o tamanho.");
       return;
     }
 
     if ((mode === "acai" || mode === "mix") && !acaiTypeId) {
-      alert("Escolha o tipo de açaí.");
+      setNotice("Escolha o tipo de açaí.");
       return;
     }
 
     if ((mode === "sorvete" || mode === "mix") && sorveteSelected.length === 0) {
-      alert("Escolha pelo menos 1 sabor de sorvete.");
+      setNotice("Escolha pelo menos 1 sabor de sorvete.");
       return;
     }
 
@@ -345,21 +432,21 @@ export default function MenuPage() {
 
       allowPaidExtras,
       paidExtrasCount,
-      paidExtrasUnitPrice: EXTRA_PRICE,
+      paidExtrasUnitPrice: extraPrice,
 
       createdAt: Date.now(),
     };
 
-    addToCart(item);
+    addToCart(item, storeSlug);
     refreshFloatingCart();
-    alert("Adicionado ao carrinho");
+    setNotice("Adicionado ao carrinho.");
   }
 
   if (loading) {
     return (
       <>
         <AppHeader />
-        <main style={ui.appBg}>
+        <main className="public-menu" style={ui.appBg}>
           <section style={ui.pageNarrow}>
             <div style={ui.section}>Carregando cardápio…</div>
           </section>
@@ -372,11 +459,11 @@ export default function MenuPage() {
     return (
       <>
         <AppHeader />
-        <main style={ui.appBg}>
+        <main className="public-menu" style={ui.appBg}>
           <section style={ui.pageNarrow}>
             <div style={ui.section}>
               <h1 style={ui.title}>Cardápio</h1>
-              <p style={{ color: "#ff9d9d", marginTop: 10 }}>Erro: {err}</p>
+              <p style={{ color: "var(--danger)", marginTop: 10 }}>Erro: {err}</p>
             </div>
           </section>
         </main>
@@ -387,24 +474,30 @@ export default function MenuPage() {
   return (
     <>
       <AppHeader />
+      <Toast message={notice} actionLabel="Ver carrinho" onAction={() => { window.location.href = storePath(storeSlug, "/cart"); }} onDismiss={() => setNotice("")} />
 
-      <main style={ui.appBg}>
-        <section style={{ ...ui.pageNarrow, paddingBottom: cartCount > 0 ? 110 : 18 }}>
-          <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-            <h1 style={ui.title}>Monte seu pedido</h1>
-            <a href="/cart" style={{ textDecoration: "underline", fontSize: 14, color: "#e9dcff" }}>
+      <main className="public-menu" style={ui.appBg}>
+        <section className="public-menu__container" style={{ ...ui.pageNarrow, paddingBottom: cartCount > 0 ? 110 : 18 }}>
+          <header className="public-menu__intro" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+            <div><span className="eyebrow">Açaí Órion · Unidade {storeSlug}</span><h1>Escolha sua delícia</h1></div>
+            <a className="menu-cart-link" href={storePath(storeSlug, "/cart")} style={{ textDecoration: "underline", fontSize: 14 }}>
               Ver carrinho
             </a>
           </header>
+          <section className="public-menu__guide" style={{ ...ui.sectionSoft, marginTop: 12 }}>
+            <b>Como pedir</b>
+            <p style={ui.subtitle}>Escolha um tamanho convencional ou personalize o valor quando essa opção estiver disponível. Depois escolha o açaí, os adicionais, entrega ou retirada e acompanhe o pedido.</p>
+            <p style={{ ...ui.subtitle, fontSize: 12 }}>As medidas em ml indicam a capacidade da embalagem. A montagem considera o valor escolhido; quando exibido, o peso é aproximado e considera o açaí com os adicionais inclusos.</p>
+          </section>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 14 }}>
-            <button onClick={() => setMode("acai")} style={tabButton(mode === "acai")}>Açaí</button>
-            <button onClick={() => setMode("sorvete")} style={tabButton(mode === "sorvete")}>Sorvete</button>
-            <button onClick={() => setMode("mix")} style={tabButton(mode === "mix")}>Açaí + Sorvete</button>
-            <button onClick={() => setMode("milkshake")} style={tabButton(mode === "milkshake")}>Milkshake</button>
-            <button onClick={() => setMode("bebida")} style={tabButton(mode === "bebida")}>Bebidas</button>
-            <button onClick={() => setMode("outro")} style={tabButton(mode === "outro")}>Outros</button>
-            <button onClick={() => setMode("combo")} style={tabButton(mode === "combo")}>Combos</button>
+          <div className="menu-tabs">
+            <button className={`menu-tab${mode === "acai" ? " is-active" : ""}`} onClick={() => setMode("acai")}>Açaí</button>
+            <button className={`menu-tab${mode === "sorvete" ? " is-active" : ""}`} onClick={() => setMode("sorvete")}>Sorvete</button>
+            <button className={`menu-tab${mode === "mix" ? " is-active" : ""}`} onClick={() => setMode("mix")}>Açaí + Sorvete</button>
+            <button className={`menu-tab${mode === "milkshake" ? " is-active" : ""}`} onClick={() => setMode("milkshake")}>Milkshake</button>
+            <button className={`menu-tab${mode === "bebida" ? " is-active" : ""}`} onClick={() => setMode("bebida")}>Bebidas</button>
+            <button className={`menu-tab${mode === "outro" ? " is-active" : ""}`} onClick={() => setMode("outro")}>Outros</button>
+            <button className={`menu-tab${mode === "combo" ? " is-active" : ""}`} onClick={() => setMode("combo")}>Combos</button>
           </div>
 
           {mode !== "milkshake" &&
@@ -412,7 +505,7 @@ export default function MenuPage() {
           mode !== "outro" &&
           mode !== "combo" && (
             <section style={ui.section}>
-              <b style={{ color: "#fff" }}>1) Tamanho</b>
+              <b style={{ color: "var(--text)" }}>1) Tamanho</b>
               <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
                 {sizes.map((s) => (
                   <ChoiceCard
@@ -434,12 +527,26 @@ export default function MenuPage() {
                   />
                 ))}
               </div>
+              {((mode === "acai" && (commercialConfigs.some((item) => item.product_group === "acai") || commercial?.custom_enabled)) || (mode === "sorvete" && commercialConfigs.some((item) => item.product_group === "sorvete")) || (mode === "mix" && commercialConfigs.some((item) => item.product_group === "mix"))) ? <button type="button" className="custom-inline-trigger" onClick={() => { setCustomKind(mode === "mix" ? "mix" : mode); setCustomOpen(true); }}>Prefere escolher outro valor?</button> : null}
             </section>
           )}
 
-          {(mode === "acai" || mode === "mix") && (
+          {customOpen ? <>
             <section style={ui.section}>
-              <b style={{ color: "#fff" }}>2) Tipo de Açaí</b>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "start" }}><div><b>Monte sua delícia do seu jeito</b><p style={ui.subtitle}>{activeCommercial?.guidance_text || "Escolha o valor desejado e veja os adicionais incluídos."}</p></div><button type="button" className="custom-inline-close" onClick={() => setCustomOpen(false)}>Voltar aos tamanhos</button></div>
+               <label className="field">Valor desejado (R$)<input value={customValue} onChange={(event) => setCustomValue(event.target.value)} inputMode="decimal" placeholder="23,00" style={ui.input} aria-invalid={Boolean(customValueError)} /><span className="field-hint">Permitido por recipiente: {activeCommercial?.custom_min_cents != null ? money(activeCommercial.custom_min_cents / 100) : "—"} a {activeCommercial?.custom_max_cents != null ? money(activeCommercial.custom_max_cents / 100) : "sem limite"}.</span>{customValueError ? <span className="field-error" role="alert">{customValueError}</span> : null}</label>
+               <p style={ui.subtitle}>Adicionais incluídos: <b>{customValueValid ? customIncluded : "—"}</b>{activeCommercial?.show_weight_estimate && customWeight ? <> • Peso aproximado: <b>{customWeight} g</b></> : null}</p>
+              {customSuggestion && customCents > 0 ? <p style={{ ...ui.subtitle, color: "var(--warning)" }}>Por mais {money(customSuggestion.additionalCents / 100)}, você libera {customSuggestion.includedExtras} adicionais.</p> : null}
+              {customKind === "acai" || customKind === "mix" ? <div className="menu-panel" style={ui.section}><b>Tipo de açaí</b><p style={ui.subtitle}>Escolha um tipo para o seu recipiente.</p><div style={{ display: "grid", gap: 10, marginTop: 12 }}>{acaiTypes.map((a) => <ChoiceCard key={a.id} checked={acaiTypeId === a.id} onSelect={() => setAcaiTypeId(a.id)} title={a.name} subtitle={a.description || undefined} imageUrl={a.image_url} onPreview={() => setPreview({ url: a.image_url!, title: a.name })} type="radio" name="custom-acai" />)}</div></div> : null}
+              {customKind === "sorvete" || customKind === "mix" ? <div className="menu-panel" style={ui.section}><b>Sabores de sorvete</b><p style={ui.subtitle}>Escolha até {sorveteMaxChoices} sabores.</p><div style={{ display: "grid", gap: 10, marginTop: 12 }}>{sorveteFlavors.map((f) => <ChoiceCard key={f.id} checked={sorveteSelected.includes(f.id)} onSelect={() => toggleSorvete(f.id)} title={f.name} subtitle={f.description || undefined} imageUrl={f.image_url} onPreview={() => setPreview({ url: f.image_url!, title: f.name })} type="checkbox" />)}</div></div> : null}
+              <ExtrasGroup title="Adicionais" items={extras} selected={extrasSelected} onToggle={toggleExtra} onPreview={setPreview} />
+              {customPaidExtras > 0 ? <p style={{ color: "var(--warning)" }}>Extras pagos: {customPaidExtras} × {money((activeCommercial?.extra_price_cents ?? 0) / 100)}</p> : null}
+            </section>
+          </> : null}
+
+          {(mode === "acai" || mode === "mix") && !customOpen && (
+            <section style={ui.section}>
+              <b style={{ color: "var(--text)" }}>2) Tipo de Açaí</b>
               <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
                 {acaiTypes.map((a) => (
                   <ChoiceCard
@@ -458,11 +565,11 @@ export default function MenuPage() {
             </section>
           )}
 
-          {(mode === "sorvete" || mode === "mix") && (
+          {(mode === "sorvete" || mode === "mix") && !customOpen && (
             <section style={ui.section}>
-              <b style={{ color: "#fff" }}>3) Sabores de Sorvete</b>
+              <b style={{ color: "var(--text)" }}>3) Sabores de Sorvete</b>
               <p style={{ ...ui.subtitle, marginTop: 8 }}>
-                Você pode escolher até 3 sabores.
+                Você pode escolher até {sorveteMaxChoices} sabores.
               </p>
 
               <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
@@ -530,11 +637,11 @@ export default function MenuPage() {
           {mode !== "milkshake" &&
           mode !== "bebida" &&
           mode !== "outro" &&
-          mode !== "combo" && (
+          mode !== "combo" && !customOpen && (
             <section style={ui.section}>
-              <b style={{ color: "#fff" }}>4) Adicionais</b>
+              <b style={{ color: "var(--text)" }}>4) Adicionais</b>
 
-              <div style={{ marginTop: 8, fontSize: 13, color: "#e9dcff", lineHeight: 1.6 }}>
+              <div style={{ marginTop: 8, fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.6 }}>
                 {sizeId ? (
                   <>
                     <div>
@@ -546,7 +653,7 @@ export default function MenuPage() {
                       </div>
                     ) : (
                       <div style={{ opacity: 0.82 }}>
-                        Ao passar do limite, o sistema pergunta se você quer pagar extras (+{money(EXTRA_PRICE)} cada).
+                        Ao passar do limite, o sistema pergunta se você quer pagar extras (+{money(extraPrice)} cada).
                       </div>
                     )}
                   </>
@@ -556,11 +663,7 @@ export default function MenuPage() {
               </div>
 
               <fieldset style={{ border: "none", padding: 0, marginTop: 10 }} disabled={!sizeId}>
-                <ExtrasGroup title="Toppings" items={toppings} selected={extrasSelected} onToggle={toggleExtra} onPreview={setPreview} />
-                <ExtrasGroup title="Cremes" items={cremes} selected={extrasSelected} onToggle={toggleExtra} onPreview={setPreview} />
-                <ExtrasGroup title="Coberturas" items={coberturas} selected={extrasSelected} onToggle={toggleExtra} onPreview={setPreview} />
-                <ExtrasGroup title="Caldas" items={caldas} selected={extrasSelected} onToggle={toggleExtra} onPreview={setPreview} />
-                <ExtrasGroup title="Frutas" items={frutas} selected={extrasSelected} onToggle={toggleExtra} onPreview={setPreview} />
+                 {extraGroups.map((group) => <ExtrasGroup key={group[0]?.category || "outros"} title={group[0]?.category?.trim() || "Outros adicionais"} items={group} selected={extrasSelected} onToggle={toggleExtra} onPreview={setPreview} />)}
               </fieldset>
 
               {!allowPaidExtras && sizeId && extrasSelected.length >= extrasLimit ? (
@@ -571,13 +674,13 @@ export default function MenuPage() {
             </section>
           )}
 
-          <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+          <div className="menu-action-row" style={{ display: "flex", gap: 10, marginTop: 16 }}>
             <button onClick={handleAddToCart} style={{ ...ui.buttonPrimary, flex: 1 }}>
               Adicionar ao carrinho
             </button>
 
             <a
-              href="/cart"
+              href={storePath(storeSlug, "/cart")}
               style={{
                 ...ui.buttonSecondary,
                 flex: 1,
@@ -591,38 +694,13 @@ export default function MenuPage() {
         </section>
       </main>
 
-      {cartCount > 0 ? (
+      {cartReady && cartCount > 0 ? (
         <a
-          href="/cart"
-          style={{
-            position: "fixed",
-            right: 16,
-            bottom: 16,
-            zIndex: 1200,
-            textDecoration: "none",
-            color: "#fff",
-            background: "linear-gradient(135deg, #a855f7, #7c3aed)",
-            boxShadow: "0 16px 32px rgba(124,58,237,0.38)",
-            borderRadius: 999,
-            padding: "14px 16px",
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            maxWidth: "calc(100vw - 32px)",
-          }}
+          href={storePath(storeSlug, "/cart")}
+          className="floating-cart"
+          style={{ maxWidth: "calc(100vw - 32px)" }}
         >
-          <span
-            style={{
-              width: 34,
-              height: 34,
-              borderRadius: 999,
-              background: "rgba(255,255,255,0.16)",
-              display: "grid",
-              placeItems: "center",
-              fontSize: 16,
-              flexShrink: 0,
-            }}
-          >
+          <span className="floating-cart__icon">
             🛒
           </span>
 
@@ -638,7 +716,7 @@ export default function MenuPage() {
       ) : null}
 
       {preview ? (
-        <div
+        <div className="preview-modal"
           onClick={() => setPreview(null)}
           style={{
             position: "fixed",
@@ -650,7 +728,7 @@ export default function MenuPage() {
             zIndex: 9999,
           }}
         >
-          <div
+          <div className="preview-modal__body"
             onClick={(e) => e.stopPropagation()}
             style={{
               width: "100%",
@@ -676,7 +754,7 @@ export default function MenuPage() {
       ) : null}
 
       {paidModalOpen ? (
-        <div
+        <div className="preview-modal"
           onClick={confirmPaidExtrasNo}
           style={{
             position: "fixed",
@@ -688,7 +766,7 @@ export default function MenuPage() {
             zIndex: 10000,
           }}
         >
-          <div
+          <div className="preview-modal__body"
             onClick={(e) => e.stopPropagation()}
             style={{
               width: "100%",
@@ -710,7 +788,7 @@ export default function MenuPage() {
             <p style={{ color: "#ece1ff", marginTop: 12, lineHeight: 1.5 }}>
               Você já escolheu <b>{extrasLimit}</b> adicionais.
               <br />
-              Quer adicionar mais? Cada extra custa <b>{money(EXTRA_PRICE)}</b>.
+              Quer adicionar mais? Cada extra custa <b>{money(extraPrice)}</b>.
             </p>
 
             <div style={{ display: "grid", gap: 8, marginTop: 14 }}>
@@ -718,7 +796,7 @@ export default function MenuPage() {
                 Não, manter só os incluídos
               </button>
               <button onClick={confirmPaidExtrasYes} style={ui.buttonPrimary}>
-                Sim, quero pagar extras (+{money(EXTRA_PRICE)} cada)
+                Sim, quero pagar extras (+{money(extraPrice)} cada)
               </button>
             </div>
 
@@ -730,18 +808,6 @@ export default function MenuPage() {
       ) : null}
     </>
   );
-}
-
-function tabButton(active: boolean): React.CSSProperties {
-  return active
-    ? {
-        ...ui.buttonPrimary,
-        padding: 10,
-      }
-    : {
-        ...ui.buttonSecondary,
-        padding: 10,
-      };
 }
 
 function ReadyProductsQuantitySection({
@@ -762,8 +828,8 @@ function ReadyProductsQuantitySection({
   footerText?: string;
 }) {
   return (
-    <section style={ui.section}>
-      <b style={{ color: "#fff" }}>{title}</b>
+    <section className="menu-panel" style={ui.section}>
+              <b style={{ color: "var(--text)" }}>{title}</b>
 
       <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
         {items.map((item) => (
@@ -812,6 +878,7 @@ function ChoiceCard({
 }) {
   return (
     <div
+      className={`menu-choice${checked ? " is-selected" : ""}`}
       style={{
         display: "flex",
         gap: 10,
@@ -886,6 +953,7 @@ function QuantityCard({
 }) {
   return (
     <div
+      className={`menu-quantity${qty > 0 ? " is-selected" : ""}`}
       style={{
         display: "flex",
         gap: 10,
@@ -899,7 +967,7 @@ function QuantityCard({
           : "rgba(255,255,255,0.03)",
       }}
     >
-      <div style={{ flex: 1, color: "#fff" }}>
+      <div style={{ flex: 1, color: "var(--text)" }}>
         <div style={{ fontWeight: 700 }}>{title}</div>
         {subtitle ? (
           <div style={{ marginTop: 4, fontSize: 13, color: "#ded1f6" }}>{subtitle}</div>
@@ -929,7 +997,7 @@ function QuantityCard({
           <button type="button" onClick={onMinus} style={qtyButtonStyle}>
             −
           </button>
-          <span style={{ minWidth: 18, textAlign: "center", color: "#fff", fontWeight: 800 }}>
+          <span style={{ minWidth: 18, textAlign: "center", color: "var(--text)", fontWeight: 800 }}>
             {qty}
           </span>
           <button type="button" onClick={onPlus} style={qtyButtonStyle}>
@@ -958,11 +1026,11 @@ function ExtrasGroup({
 
   return (
     <div style={{ marginTop: 14 }}>
-      <b style={{ fontSize: 14, color: "#fff" }}>{title}</b>
+      <b style={{ fontSize: 14, color: "var(--text)" }}>{title}</b>
 
       <div style={{ display: "grid", gap: 10, marginTop: 8 }}>
         {items.map((e) => (
-          <div
+          <div className={`menu-choice${selected.includes(e.id) ? " is-selected" : ""}`}
             key={e.id}
             style={{
               display: "flex",

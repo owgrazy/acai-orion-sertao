@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import AppHeader from "@/components/AppHeader";
 import { supabase } from "@/lib/supabaseClient";
 import { ui } from "@/lib/ui";
+import { getStoreSlugFromPathname, storePath } from "@/lib/store-client";
 
 export default function AccountPage() {
+  const storeSlug = getStoreSlugFromPathname(usePathname());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
@@ -14,6 +17,9 @@ export default function AccountPage() {
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
+  const [originStore, setOriginStore] = useState<{ name: string; slug: string } | null>(null);
+  const [preferredStore, setPreferredStore] = useState("");
+  const [stores, setStores] = useState<{ id: string; name: string; slug: string }[]>([]);
 
   async function loadProfile() {
     setLoading(true);
@@ -33,7 +39,7 @@ export default function AccountPage() {
 
     const { data, error } = await supabase
       .from("profiles")
-      .select("full_name, phone")
+      .select("full_name, phone, preferred_store_id, origin_store_id")
       .eq("id", user.id)
       .maybeSingle();
 
@@ -46,6 +52,11 @@ export default function AccountPage() {
 
     setFullName(data?.full_name || "");
     setPhone(data?.phone || "");
+    setPreferredStore(data?.preferred_store_id || "");
+    const { data: storeRows } = await supabase.from("stores").select("id,name,slug").eq("is_active", true).order("name");
+    const availableStores = (storeRows || []) as { id: string; name: string; slug: string }[];
+    setStores(availableStores);
+    setOriginStore(availableStores.find((store) => store.id === data?.origin_store_id) || null);
   }
 
   useEffect(() => {
@@ -91,6 +102,13 @@ export default function AccountPage() {
       return;
     }
 
+    const { error: preferenceError } = await supabase.rpc("set_preferred_store", { p_store_id: preferredStore || null });
+    if (preferenceError) {
+      setSaving(false);
+      setErr("Seus dados foram salvos, mas não foi possível atualizar a unidade preferida.");
+      return;
+    }
+
     setOk("Dados salvos com sucesso.");
   }
 
@@ -102,10 +120,11 @@ export default function AccountPage() {
         <section style={ui.pageNarrow}>
           <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <h1 style={ui.title}>Minha conta</h1>
-            <a href="/menu" style={{ textDecoration: "underline", fontSize: 14, color: "#e9dcff" }}>
+            <a href={storePath(storeSlug, "/menu")} style={{ textDecoration: "underline", fontSize: 14, color: "#e9dcff" }}>
               Voltar ao menu
             </a>
           </header>
+          <p><a href={storePath(storeSlug, "/account/addresses")} style={{ color: "#e9dcff" }}>Gerenciar meus endereços</a></p>
 
           {loading ? <p style={{ marginTop: 14, opacity: 0.75 }}>Carregando…</p> : null}
           {err ? <p style={{ marginTop: 14, color: "#ff8f8f" }}>{err}</p> : null}
@@ -150,6 +169,14 @@ export default function AccountPage() {
               >
                 {saving ? "Salvando..." : "Salvar dados"}
               </button>
+              <label style={{ display: "grid", gap: 6, marginTop: 14 }}>
+                Unidade preferida
+                <select value={preferredStore} onChange={(e) => setPreferredStore(e.target.value)} style={ui.input}>
+                  <option value="">Escolher depois</option>
+                  {stores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}
+                </select>
+                <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>{originStore ? `Unidade de origem: ${originStore.name}. Você pode trocar a preferência quando quiser.` : "Nenhuma unidade de origem foi registrada para esta conta."}</span>
+              </label>
             </section>
           ) : null}
         </section>
