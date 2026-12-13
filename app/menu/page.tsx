@@ -49,6 +49,18 @@ type Product = {
   sort_order: number;
 };
 
+type ExtraGroup = { key: string; label: string; items: Product[] };
+
+function extraGroupAnchor(label: string) {
+  const normalized = label
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("pt-BR")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+  return `extras-${normalized || "outros"}`;
+}
+
 type CommercialConfig = {
   id?: string;
   name?: string;
@@ -295,7 +307,7 @@ export default function MenuPage() {
     });
   }
 
-  const extraGroups = useMemo(() => {
+  const extraGroups = useMemo<ExtraGroup[]>(() => {
     const groups = new Map<string, Product[]>();
     for (const extra of extras) {
       const label = extra.category?.trim() || "Outros adicionais";
@@ -304,7 +316,7 @@ export default function MenuPage() {
       current.push(extra);
       groups.set(key, current);
     }
-    return Array.from(groups.values());
+    return Array.from(groups, ([key, items]) => ({ key, label: items[0]?.category?.trim() || "Outros adicionais", items }));
   }, [extras]);
 
   const selectedGeneric = commercialConfigs.find((item) => item.product_group === customKind && item.enabled === true) ?? null;
@@ -615,7 +627,8 @@ export default function MenuPage() {
               {customSuggestion && customCents > 0 ? <p style={{ ...ui.subtitle, color: "var(--warning)" }}>Por mais {money(customSuggestion.additionalCents / 100)}, você libera {customSuggestion.includedExtras} adicionais.</p> : null}
               {customKind === "acai" || customKind === "mix" ? <div className="menu-panel" style={ui.section}><b>Tipo de açaí</b><p style={ui.subtitle}>Escolha um tipo para o seu recipiente.</p><div style={{ display: "grid", gap: 10, marginTop: 12 }}>{acaiTypes.map((a) => <ChoiceCard key={a.id} checked={acaiTypeId === a.id} onSelect={() => setAcaiTypeId(a.id)} title={a.name} subtitle={a.description || undefined} imageUrl={a.image_url} onPreview={() => setPreview({ url: a.image_url!, title: a.name })} type="radio" name="custom-acai" />)}</div></div> : null}
               {customKind === "sorvete" || customKind === "mix" ? <div className="menu-panel" style={ui.section}><b>Sabores de sorvete</b><p style={ui.subtitle}>Escolha até {sorveteMaxChoices} sabores.</p><div style={{ display: "grid", gap: 10, marginTop: 12 }}>{sorveteFlavors.map((f) => <ChoiceCard key={f.id} checked={sorveteSelected.includes(f.id)} onSelect={() => toggleSorvete(f.id)} title={f.name} subtitle={f.description || undefined} imageUrl={f.image_url} onPreview={() => setPreview({ url: f.image_url!, title: f.name })} type="checkbox" />)}</div></div> : null}
-              <ExtrasGroup title="Adicionais" items={extras} selected={extrasSelected} onToggle={toggleExtra} onPreview={setPreview} />
+              <ExtrasQuickNav groups={extraGroups} />
+              {extraGroups.map((group) => <ExtrasGroup key={group.key} id={extraGroupAnchor(group.label)} title={group.label} items={group.items} selected={extrasSelected} onToggle={toggleExtra} onPreview={setPreview} />)}
               {customPaidExtras > 0 ? <p style={{ color: "var(--warning)" }}>Extras pagos: {customPaidExtras} × {money((activeCommercial?.extra_price_cents ?? 0) / 100)}</p> : null}
             </section>
           </> : null}
@@ -739,7 +752,8 @@ export default function MenuPage() {
               </div>
 
               <fieldset style={{ border: "none", padding: 0, marginTop: 10 }} disabled={!sizeId}>
-                 {extraGroups.map((group) => <ExtrasGroup key={group[0]?.category || "outros"} title={group[0]?.category?.trim() || "Outros adicionais"} items={group} selected={extrasSelected} onToggle={toggleExtra} onPreview={setPreview} />)}
+                <ExtrasQuickNav groups={extraGroups} />
+                {extraGroups.map((group) => <ExtrasGroup key={group.key} id={extraGroupAnchor(group.label)} title={group.label} items={group.items} selected={extrasSelected} onToggle={toggleExtra} onPreview={setPreview} />)}
               </fieldset>
 
               {!allowPaidExtras && sizeId && extrasSelected.length >= extrasLimit ? (
@@ -1090,13 +1104,32 @@ function QuantityCard({
   );
 }
 
+function ExtrasQuickNav({ groups }: { groups: ExtraGroup[] }) {
+  if (!groups.length) return null;
+
+  return (
+    <nav id="extras-quick-nav" className="extras-quick-nav" aria-label="Navegação rápida dos adicionais">
+      <span className="extras-quick-nav__label">Encontre seus adicionais:</span>
+      <div className="extras-quick-nav__links">
+        {groups.map((group) => (
+          <a key={group.key} href={`#${extraGroupAnchor(group.label)}`} className="extras-quick-nav__link">
+            {group.label}
+          </a>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
 function ExtrasGroup({
+  id,
   title,
   items,
   selected,
   onToggle,
   onPreview,
 }: {
+  id?: string;
   title: string;
   items: Product[];
   selected: string[];
@@ -1106,7 +1139,7 @@ function ExtrasGroup({
   if (!items.length) return null;
 
   return (
-    <div style={{ marginTop: 14 }}>
+    <section id={id} className="extras-group" style={{ marginTop: 14 }}>
       <b style={{ fontSize: 14, color: "var(--text)" }}>{title}</b>
 
       <div style={{ display: "grid", gap: 10, marginTop: 8 }}>
@@ -1149,7 +1182,8 @@ function ExtrasGroup({
           </div>
         ))}
       </div>
-    </div>
+      <a className="extras-group__back" href="#extras-quick-nav">Voltar aos atalhos</a>
+    </section>
   );
 }
 
