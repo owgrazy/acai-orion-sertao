@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import { ui } from "@/lib/ui";
-import { updateStoreProfileAction, updateStoreScheduleAction } from "../actions";
+import { updateAutoCloseSettingsAction, updateStoreProfileAction, updateStoreScheduleAction } from "../actions";
 import { getStoreSlugFromPathname } from "@/lib/store-client";
 import { ConfirmDialog, Toast } from "@/components/ui/Toast";
 
@@ -37,14 +37,14 @@ function editableDraft(profile: Profile): Draft {
 
 export default function AdminStorePage() {
   const storeSlug = getStoreSlugFromPathname(usePathname());
-  const [profile, setProfile] = useState<Profile>(empty); const [schedule, setSchedule] = useState<ScheduleDay[]>(defaultSchedule()); const [exceptions, setExceptions] = useState<ScheduleException[]>([]); const [exceptionDraft, setExceptionDraft] = useState<ScheduleException>({ exception_date: "", is_closed: true, open_time: "18:00", close_time: "23:30", reason: "" }); const [temporaryUntil, setTemporaryUntil] = useState(""); const [temporaryReason, setTemporaryReason] = useState(""); const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false); const [uploading, setUploading] = useState(false); const [message, setMessage] = useState(""); const [error, setError] = useState(""); const [coverError, setCoverError] = useState(""); const [removeOpen, setRemoveOpen] = useState(false); const [pendingFile, setPendingFile] = useState<File | null>(null); const [previewUrl, setPreviewUrl] = useState<string | null>(null); const [pendingRemove, setPendingRemove] = useState(false); const [draftReady, setDraftReady] = useState(false);
+  const [profile, setProfile] = useState<Profile>(empty); const [schedule, setSchedule] = useState<ScheduleDay[]>(defaultSchedule()); const [exceptions, setExceptions] = useState<ScheduleException[]>([]); const [exceptionDraft, setExceptionDraft] = useState<ScheduleException>({ exception_date: "", is_closed: true, open_time: "18:00", close_time: "23:30", reason: "" }); const [temporaryUntil, setTemporaryUntil] = useState(""); const [temporaryReason, setTemporaryReason] = useState(""); const [autoCloseEnabled, setAutoCloseEnabled] = useState(false); const [autoCloseHours, setAutoCloseHours] = useState(5); const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false); const [uploading, setUploading] = useState(false); const [message, setMessage] = useState(""); const [error, setError] = useState(""); const [coverError, setCoverError] = useState(""); const [removeOpen, setRemoveOpen] = useState(false); const [pendingFile, setPendingFile] = useState<File | null>(null); const [previewUrl, setPreviewUrl] = useState<string | null>(null); const [pendingRemove, setPendingRemove] = useState(false); const [draftReady, setDraftReady] = useState(false);
   const displayedCover = useMemo(() => pendingRemove ? null : (previewUrl ?? profile.cover_image_url), [pendingRemove, previewUrl, profile.cover_image_url]);
   const load = useCallback(async () => {
     setLoading(true); setError("");
     const { data: store, error: storeError } = await supabase.from("stores").select("id,name,short_description,cover_image_url,address_street,address_number,address_neighborhood,address_city,address_complement,address_reference,maps_url,whatsapp,timezone").eq("slug", storeSlug).single();
     if (storeError || !store) { setError("Não foi possível carregar as informações da unidade."); setLoading(false); return; }
     const [{ data: settings, error: settingsError }, { data: weeklyRows }, { data: exceptionRows }] = await Promise.all([
-      supabase.from("store_settings").select("open_time,close_time,force_closed,temporary_closed_until,temporary_close_reason").eq("store_id", store.id).maybeSingle(),
+      supabase.from("store_settings").select("open_time,close_time,force_closed,temporary_closed_until,temporary_close_reason,auto_close_enabled,auto_close_after_hours").eq("store_id", store.id).maybeSingle(),
       supabase.from("store_operating_hours").select("weekday,is_enabled,open_time,close_time").eq("store_id", store.id).order("weekday"),
       supabase.from("store_schedule_exceptions").select("exception_date,is_closed,open_time,close_time,reason").eq("store_id", store.id).order("exception_date"),
     ]);
@@ -57,6 +57,8 @@ export default function AdminStorePage() {
     setExceptions((exceptionRows ?? []) as ScheduleException[]);
     setTemporaryUntil(settings?.temporary_closed_until ? new Date(settings.temporary_closed_until).toISOString().slice(0, 16) : "");
     setTemporaryReason(settings?.temporary_close_reason ?? "");
+    setAutoCloseEnabled(settings?.auto_close_enabled === true);
+    setAutoCloseHours(Number(settings?.auto_close_after_hours ?? 5));
   }, [storeSlug]);
   useEffect(() => { const timer = window.setTimeout(() => void load(), 0); return () => window.clearTimeout(timer); }, [load]);
   useEffect(() => { if (!draftReady || loading) return; try { window.localStorage.setItem(draftKey(storeSlug), JSON.stringify(editableDraft(profile))); } catch { /* proteção adicional */ } }, [draftReady, loading, profile, storeSlug]);
@@ -81,6 +83,8 @@ export default function AdminStorePage() {
       const result = await updateStoreProfileAction({ ...profile }, storeSlug); if (!result.ok) { setError(result.error); return; }
       const scheduleResult = await updateStoreScheduleAction({ weekly: schedule, exceptions, temporary_closed_until: temporaryUntil ? localDateTimeInZoneToIso(temporaryUntil, profile.timezone) : null, temporary_close_reason: temporaryReason, force_closed: profile.force_closed }, storeSlug);
       if (!scheduleResult.ok) { setError(scheduleResult.error); return; }
+      const autoCloseResult = await updateAutoCloseSettingsAction({ enabled: autoCloseEnabled, after_hours: autoCloseHours }, storeSlug);
+      if (!autoCloseResult.ok) { setError(autoCloseResult.error); return; }
       try { await saveCover(); } catch (coverSaveError) { setCoverError(coverSaveError instanceof Error ? coverSaveError.message : "Não foi possível salvar a foto."); return; }
       if (pendingFile && previewUrl) URL.revokeObjectURL(previewUrl); setPendingFile(null); setPreviewUrl(null); setPendingRemove(false); setDraftReady(false); try { window.localStorage.removeItem(draftKey(storeSlug)); } catch { /* opcional */ }
       setMessage("Configurações salvas para esta unidade."); await load();

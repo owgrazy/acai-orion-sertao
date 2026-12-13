@@ -6,6 +6,8 @@ import {
   AdminValidationError,
   parseCreateDeliveryAreaInput,
   parseCreateProductInput,
+  parseAutoCloseSettingsInput,
+  parseBulkConcludeInput,
   parseDeliveryAreaUpdateInput,
   parseOrderStatusInput,
   parseProductUpdateInput,
@@ -408,6 +410,47 @@ export async function updateOrderStatusAction(id: unknown, status: unknown, stor
   if (failure) return failure;
 
   revalidatePath("/admin/orders");
+  return { ok: true };
+}
+
+export async function bulkConcludeOrdersAction(input: unknown, storeSlug = "sertao"): Promise<AdminActionResult & { updated?: number }> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId) return { ok: false, error: "Unidade não encontrada." };
+  let payload;
+  try {
+    payload = parseBulkConcludeInput(input);
+  } catch (error) {
+    return invalidResult(error) ?? { ok: false, error: "Seleção de pedidos inválida." };
+  }
+  try {
+    const { data, error } = await supabase.rpc("bulk_conclude_orders", {
+      p_store_id: storeId,
+      p_order_ids: payload.order_ids,
+    });
+    if (error) return { ok: false, error: "Não foi possível concluir os pedidos selecionados." };
+    revalidatePath(`/admin/${storeSlug}/orders`);
+    revalidatePath(`/admin/${storeSlug}`);
+    return { ok: true, updated: Number(data ?? 0) };
+  } catch {
+    return { ok: false, error: "Não foi possível concluir os pedidos selecionados." };
+  }
+}
+
+export async function updateAutoCloseSettingsAction(input: unknown, storeSlug = "sertao"): Promise<AdminActionResult> {
+  const { supabase, storeId } = await authorizeStore(storeSlug);
+  if (!storeId) return { ok: false, error: "Unidade não encontrada." };
+  let payload;
+  try {
+    payload = parseAutoCloseSettingsInput(input);
+  } catch (error) {
+    return invalidResult(error) ?? { ok: false, error: "Configuração de encerramento inválida." };
+  }
+  const failure = await executeMutation(
+    () => supabase.from("store_settings").update({ auto_close_enabled: payload.enabled, auto_close_after_hours: payload.after_hours }).eq("store_id", storeId),
+    "Não foi possível salvar o encerramento automático."
+  );
+  if (failure) return failure;
+  revalidatePath(`/admin/${storeSlug}/store`);
   return { ok: true };
 }
 

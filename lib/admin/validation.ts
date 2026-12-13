@@ -26,6 +26,7 @@ export const ORDER_STATUSES = [
   "pronto",
   "saiu_para_entrega",
   "entregue",
+  "encerrado_automaticamente",
   "cancelado",
 ] as const;
 
@@ -369,8 +370,37 @@ export function parseStoreProfileInput(input: unknown) {
 }
 
 export function parseOrderStatusInput(id: unknown, status: unknown) {
+  if (status === "encerrado_automaticamente") {
+    throw new AdminValidationError("Esse status é reservado ao encerramento automático.");
+  }
   return {
     id: parseUuid(id, "Pedido"),
     status: oneOf(status, ORDER_STATUSES, "Status") as OrderStatus,
+  };
+}
+
+export function parseBulkConcludeInput(input: unknown) {
+  const value = record(input);
+  onlyKeys(value, ["order_ids"]);
+  if (!Array.isArray(value.order_ids) || value.order_ids.length === 0 || value.order_ids.length > 200) {
+    throw new AdminValidationError("Selecione entre 1 e 200 pedidos.");
+  }
+  const ids = [...new Set(value.order_ids.map((id) => parseUuid(id, "Pedido")))];
+  if (ids.length === 0) throw new AdminValidationError("Selecione ao menos um pedido.");
+  return { order_ids: ids };
+}
+
+export function parseAutoCloseSettingsInput(input: unknown) {
+  const value = record(input);
+  onlyKeys(value, ["enabled", "after_hours"]);
+  return {
+    enabled: booleanValue(value.enabled, "Encerramento automático"),
+    after_hours: (() => {
+      const hours = integer(value.after_hours, "Prazo de inatividade");
+      if (hours === null || hours < 1 || hours > 168) {
+        throw new AdminValidationError("O prazo deve ficar entre 1 e 168 horas.");
+      }
+      return hours;
+    })(),
   };
 }

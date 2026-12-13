@@ -38,6 +38,7 @@ function statusLabel(s: string) {
     pronto: "Pronto",
     saiu_para_entrega: "Saiu para entrega",
     entregue: "Entregue",
+    encerrado_automaticamente: "Encerrado por inatividade",
     cancelado: "Cancelado",
   };
   return map[s] || s;

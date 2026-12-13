@@ -12,9 +12,9 @@ export default async function StoreAdminHome({ params }: { params: Promise<{ slu
     supabase.from("orders").select("status,total_final,created_at").eq("store_id", storeId).gte("created_at", new Date(new Date().setHours(0, 0, 0, 0)).toISOString()),
   ]);
   const todayOrders = orders ?? [];
-  const pending = todayOrders.filter((order) => ["pending", "confirmed"].includes(order.status)).length;
-  const inProgress = todayOrders.filter((order) => ["preparing", "out_for_delivery"].includes(order.status)).length;
-  const completed = todayOrders.filter((order) => ["delivered", "completed", "cancelled"].includes(order.status)).length;
+    const pending = todayOrders.filter((order) => order.status === "novo").length;
+    const inProgress = todayOrders.filter((order) => ["confirmado", "preparando", "pronto", "saiu_para_entrega"].includes(order.status)).length;
+    const completed = todayOrders.filter((order) => ["entregue", "encerrado_automaticamente", "cancelado"].includes(order.status)).length;
   const total = todayOrders.reduce((sum, order) => sum + Number(order.total_final ?? 0), 0);
   const money = total.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
   const links = [["orders", "Pedidos"], ["products", "Produtos"], ["delivery-areas", "Áreas de delivery"], ["store", "Horários e loja"], ["commercial", "Configurações comerciais"]];

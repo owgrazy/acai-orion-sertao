@@ -24,14 +24,14 @@ function statusLabel(status: string) {
   const labels: Record<string, string> = {
     novo: "Pedido recebido", confirmado: "Confirmado", preparando: "Preparando",
     pronto: "Pronto", saiu_para_entrega: "Saiu para entrega",
-    entregue: "Entregue", cancelado: "Cancelado",
+    entregue: "Entregue", encerrado_automaticamente: "Encerrado por inatividade", cancelado: "Cancelado",
   };
   return labels[status] || status;
 }
 
 function stageDone(current: string, target: string) {
   const stages = ["novo", "confirmado", "preparando", "pronto", "saiu_para_entrega", "entregue"];
-  return current !== "cancelado" && stages.indexOf(current) >= stages.indexOf(target);
+  return current !== "cancelado" && current !== "encerrado_automaticamente" && stages.indexOf(current) >= stages.indexOf(target);
 }
 
 export default function OrderTrackingPage() {
@@ -99,7 +99,7 @@ export default function OrderTrackingPage() {
               </section>
               <section style={ui.section}>
                 <b style={{ color: "#fff" }}>Andamento</b>
-                {order.status === "cancelado" ? <p style={{ color: "#fecaca" }}>Pedido cancelado.</p> : (
+                {order.status === "cancelado" ? <p style={{ color: "#fecaca" }}>Pedido cancelado.</p> : order.status === "encerrado_automaticamente" ? <p style={{ color: "#fcd34d" }}>Pedido encerrado automaticamente por falta de movimentação. Isso não confirma a entrega.</p> : (
                   <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
                     <StageItem done={stageDone(order.status, "novo")} label="Pedido recebido" />
                     <StageItem done={stageDone(order.status, "confirmado")} label="Confirmado" />

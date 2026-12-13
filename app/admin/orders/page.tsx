@@ -7,7 +7,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { displayLabels, money } from "@/lib/cart";
 import { ui } from "@/lib/ui";
 import { getStoreSlugFromPathname } from "@/lib/store-client";
-import { updateOrderStatusAction } from "../actions";
+import { bulkConcludeOrdersAction, updateOrderStatusAction } from "../actions";
 
 type OrderItem = {
   id: string;
@@ -66,8 +66,10 @@ const STATUS_OPTIONS = [
   { value: "pronto", label: "Pronto" },
   { value: "saiu_para_entrega", label: "Saiu para entrega" },
   { value: "entregue", label: "Entregue" },
+  { value: "encerrado_automaticamente", label: "Encerrado automaticamente" },
   { value: "cancelado", label: "Cancelado" },
 ];
+const MANUAL_STATUS_OPTIONS = STATUS_OPTIONS.filter((status) => status.value !== "encerrado_automaticamente");
 
 function isoDate(d: Date) {
   const y = d.getFullYear();
@@ -135,6 +137,11 @@ function statusChipStyle(status: string): React.CSSProperties {
       color: "var(--danger)",
       border: "1px solid rgba(239,68,68,0.35)",
     },
+    encerrado_automaticamente: {
+      background: "rgba(107, 114, 128, 0.18)",
+      color: "var(--text-secondary)",
+      border: "1px solid rgba(107,114,128,0.35)",
+    },
   };
 
   return {
@@ -195,6 +202,9 @@ export default function AdminOrdersPage() {
   const [err, setErr] = useState("");
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [selected, setSelected] = useState<OrderRow | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [statusFilter, setStatusFilter] = useState("todos");
+  const [bulkSaving, setBulkSaving] = useState(false);
 
   const [from, setFrom] = useState<string>(isoDate(sevenDaysAgo));
   const [to, setTo] = useState<string>(isoDate(today));
@@ -406,6 +416,13 @@ export default function AdminOrdersPage() {
   }, [from, to, soundEnabled, selected]);
 
   const validForTotals = useMemo(() => orders.filter((o) => o.status !== "cancelado"), [orders]);
+  const filteredOrders = useMemo(() => statusFilter === "todos" ? orders : orders.filter((o) => {
+    if (statusFilter === "pendentes") return ["novo"].includes(o.status);
+    if (statusFilter === "andamento") return ["confirmado", "preparando", "pronto", "saiu_para_entrega"].includes(o.status);
+    return o.status === statusFilter;
+  }), [orders, statusFilter]);
+  const bulkEligible = useMemo(() => filteredOrders.filter((o) => ["novo", "confirmado", "preparando", "pronto", "saiu_para_entrega"].includes(o.status)), [filteredOrders]);
+  const selectedEligibleCount = useMemo(() => bulkEligible.filter((o) => selectedIds.has(o.id)).length, [bulkEligible, selectedIds]);
 
   const totals = useMemo(() => {
     const count = validForTotals.length;
@@ -457,6 +474,56 @@ export default function AdminOrdersPage() {
         prev ? { ...prev, status: newStatus, status_updated_at: new Date().toISOString() } : prev
       );
     }
+  }
+
+  function toggleSelected(id: string) {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) {
+        return new Set([...next].filter((candidate) => candidate !== id));
+      }
+      next.add(id);
+      return next;
+    });
+  }
+
+  function selectAllFiltered(checked: boolean) {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      for (const order of bulkEligible) {
+        if (checked) next.add(order.id); else {
+          const without = [...next].filter((candidate) => candidate !== order.id);
+          next.clear();
+          without.forEach((candidate) => next.add(candidate));
+        }
+      }
+      return next;
+    });
+  }
+
+  function selectOldPending() {
+    const cutoff = Date.now() - 5 * 60 * 60 * 1000;
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      for (const order of orders) {
+        if (["novo", "confirmado", "preparando", "pronto", "saiu_para_entrega"].includes(order.status) && new Date(order.status_updated_at || order.created_at).getTime() <= cutoff) {
+          next.add(order.id);
+        }
+      }
+      return next;
+    });
+  }
+
+  async function concludeSelected() {
+    const ids = bulkEligible.filter((o) => selectedIds.has(o.id)).map((o) => o.id);
+    if (!ids.length) return;
+    if (!window.confirm(`Concluir ${ids.length} pedido(s) da unidade ${storeSlug}? Pedidos já entregues, cancelados ou encerrados serão ignorados.`)) return;
+    setBulkSaving(true); setErr("");
+    const result = await bulkConcludeOrdersAction({ order_ids: ids }, storeSlug);
+    setBulkSaving(false);
+    if (!result.ok) { setErr(result.error); return; }
+    setSelectedIds(new Set());
+    await load(false);
   }
 
   function notifyWhatsApp(o: OrderRow) {
@@ -690,13 +757,36 @@ export default function AdminOrdersPage() {
           <section style={ui.section}>
             <b style={{ color: "var(--text)" }}>Lista de pedidos</b>
 
+            <div style={{ display: "flex", gap: 10, alignItems: "end", flexWrap: "wrap", marginTop: 12 }}>
+              <label className="field" style={{ minWidth: 190 }}>
+                Status
+                <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={ui.input}>
+                  <option value="todos">Todos</option>
+                  <option value="pendentes">Pendentes</option>
+                  <option value="andamento">Em andamento</option>
+                  <option value="entregue">Entregues</option>
+                  <option value="encerrado_automaticamente">Encerrados automaticamente</option>
+                  <option value="cancelado">Cancelados</option>
+                </select>
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--text)", paddingBottom: 10 }}>
+                <input type="checkbox" checked={bulkEligible.length > 0 && selectedEligibleCount === bulkEligible.length} onChange={(e) => selectAllFiltered(e.target.checked)} />
+                Selecionar pedidos do filtro
+              </label>
+              <button type="button" style={ui.buttonSecondary} onClick={selectOldPending}>Selecionar pendentes antigos</button>
+              <span className="field-hint" style={{ paddingBottom: 10 }}>{selectedEligibleCount} selecionado(s)</span>
+              <button type="button" style={ui.buttonPrimary} disabled={bulkSaving || selectedEligibleCount === 0} onClick={() => void concludeSelected()}>
+                {bulkSaving ? "Concluindo…" : "Concluir selecionados"}
+              </button>
+            </div>
+
             {loading ? (
               <p className="field-hint" style={{ marginTop: 12 }}>Carregando…</p>
-            ) : orders.length === 0 ? (
+            ) : filteredOrders.length === 0 ? (
               <p className="empty-state" style={{ marginTop: 12 }}>Nenhum pedido nesse período.</p>
             ) : (
               <div style={{ display: "grid", gap: 12, marginTop: 14 }}>
-                {orders.map((o) => (
+                {filteredOrders.map((o) => (
                   <div
                     key={o.id}
                     style={{
@@ -714,6 +804,10 @@ export default function AdminOrdersPage() {
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
                       <div>
+                        <label style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--text-secondary)", fontSize: 13, marginBottom: 8 }}>
+                          <input type="checkbox" checked={selectedIds.has(o.id)} disabled={!bulkEligible.some((candidate) => candidate.id === o.id)} onChange={() => toggleSelected(o.id)} />
+                          Selecionar para concluir
+                        </label>
                         <div style={{ color: "var(--text)", fontWeight: 900, fontSize: 18 }}>
                           {o.order_code || "-"}
                         </div>
@@ -746,7 +840,7 @@ export default function AdminOrdersPage() {
                         style={ui.input}
                         disabled={savingId === o.id}
                       >
-                        {STATUS_OPTIONS.map((s) => (
+                        {MANUAL_STATUS_OPTIONS.map((s) => (
                           <option key={s.value} value={s.value}>
                             {s.label}
                           </option>
