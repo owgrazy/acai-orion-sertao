@@ -77,6 +77,7 @@ export default function CartPage() {
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState("");
   const [whatsappUrl, setWhatsappUrl] = useState("");
+  const [completedOrder, setCompletedOrder] = useState<{ orderCode: string; trackingLink: string } | null>(null);
   const [pendingGroup, setPendingGroup] = useState<CartGroup | null>(null);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [switchConfirmOpen, setSwitchConfirmOpen] = useState(false);
@@ -262,20 +263,31 @@ export default function CartPage() {
       return;
     }
 
+    setSending(true);
+    // Reserve a browser window while the click still has transient user
+    // activation. The order request can take as long as it needs afterwards.
+    let whatsappWindow: Window | null = null;
+    try {
+      whatsappWindow = window.open("about:blank", "_blank");
+      if (whatsappWindow) whatsappWindow.opener = null;
+    } catch { whatsappWindow = null; }
+
     const { data: store } = await supabase.from("stores").select("name,whatsapp").eq("slug", storeSlug).maybeSingle();
     const waNum = normalizePhoneBR(store?.whatsapp || "");
     if (!waNum) {
+      whatsappWindow?.close();
+      setSending(false);
       setNotice("O WhatsApp desta unidade ainda não foi configurado no painel administrativo.");
       return;
     }
 
     const storeOpen = await isStoreOpen(storeSlug);
     if (!storeOpen) {
+      whatsappWindow?.close();
+      setSending(false);
       setNotice("A loja está fechada no momento.");
       return;
     }
-
-    setSending(true);
 
     try {
       const submittedItemIds = new Set(items.map((item) => item.id));
@@ -307,6 +319,7 @@ export default function CartPage() {
 
       const result = await createOrderAction(payload, storeSlug);
       if (!result.ok) {
+        whatsappWindow?.close();
         setNotice(`Não foi possível salvar o pedido: ${result.error}`);
         return;
       }
@@ -350,10 +363,18 @@ export default function CartPage() {
 
       const url = `https://wa.me/${waNum}?text=${encodeURIComponent(text)}`;
       setWhatsappUrl(url);
-      const opened = window.open(url, "_blank", "noopener,noreferrer");
-      if (!opened) setNotice("Pedido registrado. O navegador bloqueou a abertura do WhatsApp; use o botão para reenviar a mensagem.");
+      setCompletedOrder({ orderCode, trackingLink });
+      setAreaId("");
+      if (whatsappWindow && !whatsappWindow.closed) {
+        whatsappWindow.location.href = url;
+      } else {
+        // A same-tab navigation is not a popup and remains the most reliable
+        // fallback when the browser refused the pre-opened window.
+        window.location.assign(url);
+      }
       return;
     } catch (error: unknown) {
+      whatsappWindow?.close();
       setNotice(`Não foi possível enviar o pedido: ${error instanceof Error ? error.message : "erro desconhecido"}`);
     } finally {
       setSending(false);
@@ -391,6 +412,18 @@ export default function CartPage() {
             </a>
           </header>
 
+          {completedOrder ? (
+            <section className="surface" style={{ ...ui.section, display: "grid", gap: 12 }} aria-live="polite">
+              <span className="eyebrow">Pedido registrado</span>
+              <h2 style={{ margin: 0, fontFamily: "var(--font-display)" }}>Recebemos seu pedido.</h2>
+              <p style={{ margin: 0, color: "var(--text-secondary)" }}>O pedido <strong>{completedOrder.orderCode}</strong> foi salvo. A mensagem do WhatsApp é enviada separadamente por você.</p>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <a className="btn btn--primary" href={completedOrder.trackingLink}>Acompanhar pedido</a>
+                {whatsappUrl ? <a className="btn btn--secondary" href={whatsappUrl} target="_blank" rel="noreferrer">Abrir WhatsApp novamente</a> : null}
+                <Link className="btn btn--ghost" href={storePath(storeSlug, "/menu")}>Voltar ao cardápio</Link>
+              </div>
+            </section>
+          ) : <>
           {!cartReady ? (
             <section style={ui.section}>
               <p style={{ margin: 0, color: "var(--text-secondary)" }}>Carregando carrinho…</p>
@@ -578,6 +611,7 @@ export default function CartPage() {
               Limpar carrinho
             </button>
           </div>
+          </>}
         </section>
       </main>
     </>
